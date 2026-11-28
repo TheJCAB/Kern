@@ -3,9 +3,8 @@
 #include "Endpoint.h"
 #include "Conversation.h"
 #include "SessionRecorder.h"
+#include "TokenUsage.h"
 #include "ToolUtilities.h"
-
-#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <memory>
@@ -24,6 +23,8 @@ public:
         unsigned    turnsUsed = 0;
         // True when the answer came from the extra report turn granted after the turn budget was spent,
         // i.e. the task was not finished.
+        // The usage the service reported for the final turn of this prompt, and empty when it reported none.
+        TokenUsage  usage{};
         bool        stoppedAtTurnLimit = false;
 
         operator nlohmann::json() const;

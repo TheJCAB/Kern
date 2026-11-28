@@ -8,12 +8,14 @@
 // row to the table in PromptCommand.cpp.
 enum class PromptCommandKind
 {
-    blank,     // the line was empty: ask for another prompt
-    prompt,    // ordinary text: hand it to the session
-    help,      // '/help': list the available commands
-    bye,       // '/bye': end the session
-    moreTurns, // '/continue [N]': grant the session more turns and resume
-    unknown,   // a '/'-prefixed line whose first word names no command
+    blank,       // the line was empty: ask for another prompt
+    prompt,      // ordinary text: hand it to the session
+    help,        // '/help': list the available commands
+    bye,         // '/bye': end the session
+    addTurns,    // '/add-turns [N]': grant the session more turns and return to the prompt
+    promptFile,  // '/prompt-file <PATH>': add a file to the prompt that is sent next
+    promptFiles, // '/prompt-files <GLOB>': add the files a glob matches to the prompt that is sent next
+    unknown,     // a '/'-prefixed line whose first word names no command
 };
 
 // One line of input, split into a command and its parts.

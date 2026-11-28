@@ -37,7 +37,9 @@ namespace
     {
         { "help",     PromptCommandKind::help,      "list the available commands" },
         { "bye",      PromptCommandKind::bye,       "end the session" },
-        { "continue", PromptCommandKind::moreTurns, "grant the session more turns after a turn-limit stop; optional N (default 20)" },
+        { "add-turns", PromptCommandKind::addTurns, "grant the session more turns after a turn-limit stop, then return to the prompt so the next prompt resumes it; optional N (default 20)" },
+        { "prompt-file", PromptCommandKind::promptFile, "add a file to the prompt sent next; one-shot, repeat to add more (caps: 10 files and 32 KB in total, send the same command again to exceed them)" },
+        { "prompt-files", PromptCommandKind::promptFiles, "add every file a glob matches to the prompt sent next, relative to the working directory (same caps, send the same command again to exceed them)" },
     };
 }
 

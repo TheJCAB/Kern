@@ -40,6 +40,7 @@ add_executable(kern
     src/Logging.cpp             src/Logging.h
     src/NetworkUtilities.cpp    src/NetworkUtilities.h
     src/PromptCommand.cpp       src/PromptCommand.h
+    src/PromptFileStaging.cpp   src/PromptFileStaging.h
     src/RunProcess.cpp          src/RunProcess.h
     src/RuntimePaths.cpp        src/RuntimePaths.h
     src/Services.cpp            src/Services.h
@@ -55,6 +56,7 @@ add_executable(kern
     src/Session.cpp             src/Session.h
     src/SessionId.cpp           src/SessionId.h
     src/SessionRecorder.cpp     src/SessionRecorder.h
+    src/TokenUsage.cpp          src/TokenUsage.h
     src/TokenLimitRecovery.cpp  src/TokenLimitRecovery.h
     src/ErrorRecovery.cpp       src/ErrorRecovery.h
     src/TurnLimitRecovery.cpp   src/TurnLimitRecovery.h

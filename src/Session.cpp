@@ -188,6 +188,7 @@ struct Session::Pimpl
                 if (exchange.usage.is_object() && !exchange.usage.empty())
                 {
                     turnRecord.SetUsage(exchange.usage);
+                    m_lastUsage = exchange.usage;
                 }
                 turnRecord.SetFinishReason(to_string(modelResponse.reason));
                 turnRecord.SetAssistantText(modelResponse.content);
@@ -361,6 +362,9 @@ struct Session::Pimpl
     // leaves the manifest marked incomplete, which the harness refuses.
     PromptResult Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles)
     {
+        // A prompt that reports no usage must not inherit the previous prompt's numbers.
+        m_lastUsage = json::object();
+
         m_recorder.BeginSession(m_maxTurns, prompt, BuildPromptFilesJson(promptFiles));
 
         PromptResult result{};
@@ -378,6 +382,9 @@ struct Session::Pimpl
             });
             throw;
         }
+
+        // Every return path of the loop carries the usage, so the caller never has to know which one it was.
+        result.usage = ParseTokenUsage(m_lastUsage);
 
         m_recorder.EndSession(static_cast<json>(result));
         return result;
@@ -403,6 +410,9 @@ struct Session::Pimpl
     unsigned                         m_maxTokens = 0;
     unsigned                         m_maxTurns = 0;
     unsigned                         m_currentTurn = 0;
+    // The usage object the service reported for the most recent turn, kept so that a prompt's result can describe it;
+    // empty when the service reported none, and reset at the start of every prompt.
+    json                             m_lastUsage = json::object();
 
     std::vector<ConversationMessage> m_conversationHistory;
     SessionIdentity                  m_id;
@@ -418,7 +428,8 @@ Session::PromptResult::operator nlohmann::json() const
         { "errorCode"         , errorCode          },
         { "content"           , content            },
         { "turnsUsed"         , turnsUsed          },
-        { "stoppedAtTurnLimit", stoppedAtTurnLimit }
+        { "stoppedAtTurnLimit", stoppedAtTurnLimit },
+        { "usage"             , usage.ToJson()      }
     };
 }
 

@@ -95,22 +95,49 @@ int main()
 
         ExpectEqual(Parse("/bye\r").kind, PromptCommandKind::bye, "a carriage return left by CRLF input is trimmed");
 
-        auto const more = Parse("/continue");
-        ExpectEqual(more.kind, PromptCommandKind::moreTurns, "/continue is the continue command");
-        ExpectEqual(more.name, std::string("continue"), "/continue names continue");
-        ExpectEqual(more.argument, std::string(""), "/continue takes no argument by default");
+        auto const addTurns = Parse("/add-turns");
+        ExpectEqual(addTurns.kind, PromptCommandKind::addTurns, "/add-turns is the add-turns command");
+        ExpectEqual(addTurns.name, std::string("add-turns"), "/add-turns names add-turns");
+        ExpectEqual(addTurns.argument, std::string(""), "/add-turns takes no argument by default");
 
-        auto const ten = Parse("/continue 10");
-        ExpectEqual(ten.kind, PromptCommandKind::moreTurns, "/continue names the continue command before its argument");
-        ExpectEqual(ten.argument, std::string("10"), "the argument after /continue is kept");
+        auto const ten = Parse("/add-turns 10");
+        ExpectEqual(ten.kind, PromptCommandKind::addTurns, "/add-turns names the add-turns command before its argument");
+        ExpectEqual(ten.argument, std::string("10"), "the argument after /add-turns is kept");
 
-        auto const five = Parse("  /continue  5  ");
-        ExpectEqual(five.kind, PromptCommandKind::moreTurns, "/continue is recognised through surrounding blanks");
-        ExpectEqual(five.argument, std::string("5"), "the argument after /continue is trimmed");
+        auto const five = Parse("  /add-turns  5  ");
+        ExpectEqual(five.kind, PromptCommandKind::addTurns, "/add-turns is recognised through surrounding blanks");
+        ExpectEqual(five.argument, std::string("5"), "the argument after /add-turns is trimmed");
 
-        auto const disabled = ParsePromptCommand("/continue", false);
-        ExpectEqual(disabled.kind, PromptCommandKind::prompt, "/continue is prompt text when commands are disabled");
-        ExpectEqual(disabled.text, std::string("/continue"), "/continue keeps its text when commands are disabled");
+        auto const disabled = ParsePromptCommand("/add-turns", false);
+        ExpectEqual(disabled.kind, PromptCommandKind::prompt, "/add-turns is prompt text when commands are disabled");
+        ExpectEqual(disabled.text, std::string("/add-turns"), "/add-turns keeps its text when commands are disabled");
+
+        // The command was renamed from '/continue', which now names nothing.
+        auto const oldName = Parse("/continue");
+        ExpectEqual(oldName.kind, PromptCommandKind::unknown, "/continue is unknown because the command was renamed to /add-turns");
+        ExpectEqual(oldName.name, std::string("continue"), "/continue keeps the word as it was typed");
+
+        auto const oldNameWithCount = Parse("/continue 5");
+        ExpectEqual(oldNameWithCount.kind, PromptCommandKind::unknown, "/continue with a count is unknown as well");
+        ExpectEqual(oldNameWithCount.argument, std::string("5"), "/continue keeps its argument");
+
+        auto const promptFile = Parse("/prompt-file notes.txt");
+        ExpectEqual(promptFile.kind, PromptCommandKind::promptFile, "/prompt-file is the prompt-file command");
+        ExpectEqual(promptFile.name, std::string("prompt-file"), "/prompt-file names prompt-file");
+        ExpectEqual(promptFile.argument, std::string("notes.txt"), "the path after /prompt-file is kept");
+
+        auto const absolute = Parse("/prompt-file   /absolute/path/x.md");
+        ExpectEqual(absolute.kind, PromptCommandKind::promptFile, "/prompt-file is recognised before an absolute path");
+        ExpectEqual(absolute.argument, std::string("/absolute/path/x.md"), "the blanks before the path are trimmed");
+
+        auto const noPath = Parse("/prompt-file");
+        ExpectEqual(noPath.kind, PromptCommandKind::promptFile, "/prompt-file is recognised with no argument");
+        ExpectEqual(noPath.argument, std::string(""), "/prompt-file takes an optional argument");
+
+        auto const promptFiles = Parse("/prompt-files *.md");
+        ExpectEqual(promptFiles.kind, PromptCommandKind::promptFiles, "/prompt-files is the prompt-files command");
+        ExpectEqual(promptFiles.name, std::string("prompt-files"), "/prompt-files names prompt-files");
+        ExpectEqual(promptFiles.argument, std::string("*.md"), "the glob after /prompt-files is kept");
     }
 
     std::println("Test Unknown");

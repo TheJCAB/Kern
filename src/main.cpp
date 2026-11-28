@@ -6,12 +6,14 @@
 #include "Logging.h"
 #include "NetworkUtilities.h"
 #include "PromptCommand.h"
+#include "PromptFileStaging.h"
 #include "RuntimePaths.h"
 #include "Services.h"
 #include "Session.h"
 #include "SessionRecorder.h"
 #include "SleepInhibitor.h"
 #include "StringUtilities.h"
+#include "TokenUsage.h"
 #include "ToolUtilities.h"
 #include "TurnLimitRecovery.h"
 
@@ -413,27 +415,6 @@ std::vector<std::string> DiscoverModels(Endpoint const& endpoint)
     }
 }
 
-// A prompt file supplies text verbatim, so it may hold any UTF-8 characters and span
-// several lines; only the byte order mark a Windows editor may add is dropped.
-std::string ReadPromptFile(std::filesystem::path const& path)
-{
-    std::string text;
-    try
-    {
-        text = RawReadTextFile(path);
-    }
-    catch (std::exception const& e)
-    {
-        throw std::runtime_error{std::format("could not read the prompt file '{}': {}", path.string(), e.what())};
-    }
-
-    if (text.starts_with("\xEF\xBB\xBF"))
-    {
-        text.erase(0, 3);
-    }
-    return text;
-}
-
 int Run(CommandLineOptions const& options)
 {
     SessionSettings settings = ResolveSessionSettings(options);
@@ -494,15 +475,21 @@ int Run(CommandLineOptions const& options)
         promptFilePaths = promptFilePaths.subspan(1);
     }
 
-    std::vector<PromptFile> promptFiles;
-    promptFiles.reserve(promptFilePaths.size());
-    for (std::filesystem::path const& path : promptFilePaths)
+    // The files the command line named are staged before the first prompt, with `force`, because an
+    // explicit command line is never refused for exceeding the caps; an unreadable one still aborts
+    // the run, as it always has.
+    PromptFileStaging staging;
+    if (!promptFilePaths.empty())
     {
-        promptFiles.push_back(PromptFile{
-            .filename = path.string(),
-            .content = ReadPromptFile(path),
-        });
+        PromptFileAddResult const staged = staging.Add(promptFilePaths, /*force=*/true);
+        if (!staged.ok)
+        {
+            throw std::runtime_error{staged.message};
+        }
     }
+    // The staging command line that was last refused for exceeding the caps, so that sending it
+    // again adds the files anyway instead of refusing them twice.
+    std::string lastRefusedStagingCommand;
     std::string prompt = initialPrompt;
 
     // A prompt given on the command line or in a prompt file is never a command, however it starts.
@@ -523,6 +510,24 @@ int Run(CommandLineOptions const& options)
         // Commands are handled here, so that only real prompts reach the session.
         if (command.kind != PromptCommandKind::prompt)
         {
+            // A staging request is retried by sending the very same command line again, so a refusal
+            // records that line word for word and a success clears it.
+            auto const commandLine = [](PromptCommand const& request)
+            {
+                return std::format("/{} {}", request.name, request.argument);
+            };
+            auto const recordStaging = [&lastRefusedStagingCommand](std::string const& line, PromptFileAddResult const& staged)
+            {
+                if (staged.refused)
+                {
+                    lastRefusedStagingCommand = line;
+                }
+                else if (staged.ok)
+                {
+                    lastRefusedStagingCommand.clear();
+                }
+            };
+
             switch (command.kind)
             {
                 case PromptCommandKind::help:
@@ -530,50 +535,105 @@ int Run(CommandLineOptions const& options)
                     break;
                 case PromptCommandKind::bye:
                     return 0;
-                case PromptCommandKind::moreTurns:
+                case PromptCommandKind::addTurns:
                 {
-                    // '/continue [N] [TEXT]' grants the session N more turns, defaulting to
-                    // TurnLimitRecovery::DefaultGrantTurns, now that it has run out of them, and any TEXT
-                    // left over after the number steers the prompt that resumes the session.
-                    std::string_view const argument = command.argument;
-                    std::size_t const separator = argument.find_first_of(" \t");
-                    std::string_view const token = argument.substr(0, separator);
-
+                    // '/add-turns [N]' grants the session N more turns, defaulting to
+                    // TurnLimitRecovery::DefaultGrantTurns, now that it has run out of them, and then
+                    // returns to the prompt: the user types the prompt that resumes the work.
                     unsigned grantedTurns = TurnLimitRecovery::DefaultGrantTurns;
-                    std::string_view steering = argument;
-                    if (!token.empty())
+                    if (!command.argument.empty())
                     {
+                        std::string_view const argument = command.argument;
                         unsigned parsedTurns = 0;
                         std::from_chars_result const parsed =
-                            std::from_chars(token.data(), token.data() + token.size(), parsedTurns);
-                        if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() || parsedTurns == 0)
+                            std::from_chars(argument.data(), argument.data() + argument.size(), parsedTurns);
+                        if (parsed.ec != std::errc{} || parsed.ptr != argument.data() + argument.size() || parsedTurns == 0)
                         {
-                            std::println("Invalid turn count '{}': /continue takes a positive whole number of turns, or no argument at all.", token);
+                            std::println("Invalid argument '{}': /add-turns takes a positive whole number of turns, or no argument at all.", argument);
                             break;
                         }
                         grantedTurns = parsedTurns;
-                        steering = std::string_view{};
-                        std::size_t const firstText = argument.find_first_not_of(" \t", separator);
-                        if (firstText != std::string_view::npos)
-                        {
-                            steering = argument.substr(firstText);
-                        }
                     }
 
                     session.GrantTurns(grantedTurns);
-
-                    std::string resumeText = std::format(
-                        "{} more turns have been granted by the user because the previous prompt spent the whole turn budget. "
-                        "Resume the work you were doing rather than starting over, and finish with a final report of what "
-                        "is done and what remains.",
-                        grantedTurns);
-                    if (!steering.empty())
+                    std::println("The session keeps its conversation; type the prompt that resumes the work.");
+                    break;
+                }
+                case PromptCommandKind::promptFile:
+                {
+                    // '/prompt-file <PATH>' stages one file for the prompt that is sent next, then returns to the
+                    // prompt so more files or the real prompt can follow. The staged list is moved out of when a
+                    // prompt is sent, so this is a one-shot staging area rather than a persistent one.
+                    if (command.argument.empty())
                     {
-                        resumeText += std::format(" The user adds: {}", steering);
+                        std::println("Usage: /prompt-file <path>. The file is attached to the next prompt only; repeat the command to attach more files.");
+                        break;
+                    }
+                    std::string const line = commandLine(command);
+                    std::filesystem::path const path{ command.argument };
+                    PromptFileAddResult const staged = staging.Add({ &path, 1 }, line == lastRefusedStagingCommand);
+                    std::println("{}", staged.message);
+                    recordStaging(line, staged);
+                    break;
+                }
+                case PromptCommandKind::promptFiles:
+                {
+                    // '/prompt-files <GLOB>' fills the same one-shot staging area as '/prompt-file', from every file
+                    // the pattern matches below the working directory, and returns to the prompt as well.
+                    if (command.argument.empty())
+                    {
+                        std::println("Usage: /prompt-files <glob>. Every file the pattern matches is attached to the next prompt only; the pattern is relative to the working directory.");
+                        break;
+                    }
+                    std::string const line = commandLine(command);
+                    bool const force = line == lastRefusedStagingCommand;
+
+                    // An oversized match set is meant to be visible, so a request that is not forced stops
+                    // one match past the file cap instead of silently truncating the set.
+                    GlobOptions globOptions;
+                    globOptions.maxResults = force ? 0 : PromptFileMaxFiles + 1;
+
+                    GlobMatches matches;
+                    try
+                    {
+                        matches = Glob(std::filesystem::current_path(), command.argument, globOptions);
+                    }
+                    catch (GlobPatternError const& error)
+                    {
+                        std::println("{}", error.what());
+                        break;
+                    }
+                    catch (std::exception const& error)
+                    {
+                        std::println("{}", error.what());
+                        break;
                     }
 
-                    command = PromptCommand{ .kind = PromptCommandKind::prompt, .text = std::move(resumeText) };
-                    continue;
+                    if (!force && matches.totalMatches > PromptFileMaxFiles)
+                    {
+                        std::println("Refused: the pattern matches {} file(s), over the limits of {} file(s) and {} bytes, so nothing was added. Send the exact same command again to add them anyway.",
+                            matches.totalMatches, PromptFileMaxFiles, PromptFileMaxTotalBytes);
+                        lastRefusedStagingCommand = line;
+                        break;
+                    }
+
+                    std::filesystem::path const root = std::filesystem::current_path();
+                    std::vector<std::filesystem::path> paths;
+                    paths.reserve(matches.matches.size());
+                    for (GlobResult const& match : matches.matches)
+                    {
+                        // A directory or a special file has no prompt text to offer.
+                        if (match.type != std::filesystem::file_type::regular)
+                        {
+                            continue;
+                        }
+                        paths.push_back(root / match.name);
+                    }
+
+                    PromptFileAddResult const staged = staging.Add(paths, force);
+                    std::println("{}", staged.message);
+                    recordStaging(line, staged);
+                    break;
                 }
                 case PromptCommandKind::unknown:
                     std::println("Unknown command: /{}{}. Type /help for the list of commands.",
@@ -595,15 +655,14 @@ int Run(CommandLineOptions const& options)
         {
             // Hold the inhibitor only while this prompt is interacting with the model. It is deliberately
             // scoped to one Session::Prompt call: while the REPL is waiting for user input, `/help`, `/bye`,
-            // or `/continue`, the process may let the operating system suspend normally.
+            // or `/add-turns`, the process may let the operating system suspend normally.
             std::optional<SleepInhibitor> keepAwake;
             if (options.keepAwake)
             {
                 keepAwake.emplace();
                 Log(LogLevel::debug, "keep-awake: {}", keepAwake->IsActive() ? "engaged" : "unavailable");
             }
-                std::vector<PromptFile> promptFilesForCall = std::move(promptFiles);
-                result = session.Prompt(command.text, promptFilesForCall);
+            result = session.Prompt(command.text, staging.Take());
         }
         catch (std::exception const& error)
         {
@@ -617,16 +676,29 @@ int Run(CommandLineOptions const& options)
         if (!result.ok)
         {
             std::fprintf(stderr, "error: %s (%s after %u turns)\n", result.content.c_str(), result.errorCode.c_str(), result.turnsUsed);
-            // A spent turn budget is resumable with /continue, while any other failure is not.
+            // A spent turn budget is resumable with /add-turns, while any other failure is not.
             if (result.errorCode == std::string(TurnLimitErrorCode))
             {
-                std::println("The session ran out of turns. Type /continue [N] to grant N more turns "
-                             "(default {}) and resume the session.",
+                std::println("The session ran out of turns. Type /add-turns [N] to grant N more turns "
+                             "(default {}) and then type the prompt that resumes the session.",
                     TurnLimitRecovery::DefaultGrantTurns);
                 command = PromptCommand{};
                 continue;
             }
             return 1;
+        }
+
+        // What the prompt cost, when the service reported it at all: one line, and nothing when it reported nothing.
+        // The prompt tokens of the last turn are the size of the conversation the next request carries.
+        if (result.usage.HasAny())
+        {
+            std::string line = std::format("[usage] {}", result.usage.Describe());
+            if (result.usage.promptTokens.has_value())
+            {
+                line += std::format("; the next request carries about {} tokens of conversation",
+                    DescribeTokenCount(*result.usage.promptTokens));
+            }
+            std::println("{}", line);
         }
 
         command = PromptCommand{};

@@ -72,6 +72,13 @@ json BuildChatPayload(std::span<ConversationMessage const> const history,
     }
 
     // The decoding parameters are deliberately hard-coded: temperature, top_p and n are left at their defaults.
+    // TODO: ask services that support it for a final usage-only chunk via "stream_options": { "include_usage": true },
+    // which is the documented way to receive the token counts the REPL now reports. It is deliberately not sent yet:
+    // stream_options is an OpenAI extension, so a service that rejects unknown fields would fail every request, trading
+    // a single diagnostic line for a total outage. Enabling it therefore has to be an opt-in per endpoint (a field on
+    // the endpoint descriptor, carried through as an option of this payload builder) rather than an unconditional member
+    // of every payload. Until then usage is reported only when a service volunteers it, which Runware already does in its
+    // streamed chunks.
     json result{
         { "tools", BuildPayloadToolDefinitions(options.tools) },
         { "stream", true },

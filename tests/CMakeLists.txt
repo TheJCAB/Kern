@@ -157,6 +157,27 @@ target_link_libraries(prompt_command_tests PRIVATE TestUtilities)
 
 add_test(NAME prompt_command_tests COMMAND prompt_command_tests)
 
+add_executable(prompt_file_staging_tests
+    PromptFileStagingTests.cpp
+    ../src/PromptFileStaging.cpp
+    ../src/FileUtilities.cpp
+)
+
+target_include_directories(prompt_file_staging_tests PRIVATE ../src)
+target_link_libraries(prompt_file_staging_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
+
+add_test(NAME prompt_file_staging_tests COMMAND prompt_file_staging_tests)
+add_executable(token_usage_tests
+    TokenUsageTests.cpp
+    ../src/TokenUsage.cpp
+)
+
+target_include_directories(token_usage_tests PRIVATE ../src)
+target_link_libraries(token_usage_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
+
+add_test(NAME token_usage_tests COMMAND token_usage_tests)
+
+
 add_executable(error_recovery_tests
     ErrorRecoveryTests.cpp
     ../src/ErrorRecovery.cpp

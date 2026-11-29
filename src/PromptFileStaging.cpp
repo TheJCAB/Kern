@@ -81,9 +81,9 @@ PromptFileAddResult PromptFileStaging::Add(std::span<std::filesystem::path const
             .ok      = false,
             .refused = true,
             .message = std::format(
-                "Refused: these files would bring the prompt to {} file(s) and {} bytes, over the limits of {} file(s) and {} bytes, so nothing was added. "
-                "Send the exact same command again to add them anyway.",
-                filesAfter, bytesAfter, PromptFileMaxFiles, PromptFileMaxTotalBytes),
+                "Refused: these files ({} bytes) would bring the prompt to {} file(s) and {} bytes, over the limits of {} file(s) and {} bytes, so nothing was added. "
+                "{}",
+                addedBytes, filesAfter, bytesAfter, PromptFileMaxFiles, PromptFileMaxTotalBytes, PromptFileCapExplanation),
         };
     }
 

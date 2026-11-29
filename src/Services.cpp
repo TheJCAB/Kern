@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <format>
+#include <limits>
 #include <ranges>
 #include <stdexcept>
 
@@ -32,6 +33,24 @@ std::string ReadString(json const& object, std::string const& service, char cons
         throw std::runtime_error(std::format("Service '{}': '{}' must be a string", service, key));
     }
     return it->get<std::string>();
+}
+
+// Reads one non-negative whole-number field, yielding 0 for an absent, null, non-numeric or out-of-range value.
+std::int64_t ReadTokenCount(json const& object, char const* const key)
+{
+    auto const it = object.find(key);
+    if (it == object.end() || !it->is_number_integer())
+    {
+        return 0;
+    }
+    if (it->is_number_unsigned())
+    {
+        // A count beyond the signed range is not a window this harness could ever measure against, so it is ignored.
+        std::uint64_t const value = it->get<std::uint64_t>();
+        return value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? 0 : static_cast<std::int64_t>(value);
+    }
+    std::int64_t const value = it->get<std::int64_t>();
+    return value > 0 ? value : 0;
 }
 
 } // namespace
@@ -260,4 +279,51 @@ std::vector<std::string> ParseAvailableModels(std::string_view const jsonText)
     }
     std::ranges::sort(models);
     return models;
+}
+
+std::int64_t ParseContextWindow(std::string_view const jsonText, std::string_view const modelName)
+{
+    json const root = json::parse(jsonText, nullptr, false);
+    if (root.is_discarded() || !root.is_object())
+    {
+        return 0;
+    }
+
+    auto const data = root.find("data");
+    if (data == root.end() || !data->is_array())
+    {
+        return 0;
+    }
+
+    for (auto const& entry : *data)
+    {
+        if (!entry.is_object())
+        {
+            continue;
+        }
+        auto const id = entry.find("id");
+        if (id == entry.end() || !id->is_string() || id->get<std::string>() != modelName)
+        {
+            continue;
+        }
+
+        // OpenAI-compatible services disagree about the field name, and most declare none at all, which is why the
+        // caller has to fall back to a default window.
+        for (char const* const key : { "context_length", "max_model_len", "max_context_window", "context_window", "max_input_tokens" })
+        {
+            if (std::int64_t const tokens = ReadTokenCount(entry, key); tokens > 0)
+            {
+                return tokens;
+            }
+        }
+        if (auto const meta = entry.find("meta"); meta != entry.end() && meta->is_object())
+        {
+            if (std::int64_t const tokens = ReadTokenCount(*meta, "n_ctx_train"); tokens > 0)
+            {
+                return tokens;
+            }
+        }
+        return 0;
+    }
+    return 0;
 }

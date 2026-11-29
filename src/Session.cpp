@@ -74,6 +74,7 @@ struct Session::Pimpl
         , m_tools             { config.tools.begin(), config.tools.end() }
         , m_maxTokens         { config.maxTokens                         }
         , m_maxTurns          { config.maxTurns                         }
+        , m_contextWindowTokens{ config.contextWindowTokens             }
         , m_id                { config.identity                          }
         , m_log               { MakeRecorderDirectory(config), MakeLogPrefix(config.identity) }
         , m_recorder          { config.identity,
@@ -146,6 +147,17 @@ struct Session::Pimpl
                 transientMessages.insert(transientMessages.end(), turnLimitRecovery.Messages().begin(), turnLimitRecovery.Messages().end());
                 transientMessages.insert(transientMessages.end(), errorRecovery.Messages().begin(), errorRecovery.Messages().end());
                 transientMessages.insert(transientMessages.end(), tokenLimitRecovery.Messages().begin(), tokenLimitRecovery.Messages().end());
+                // The context note is the lowest precedence of the four, and it costs the same every turn instead of
+                // growing with the history, which is why it stays transient rather than entering the conversation.
+                if (m_conversationTokens)
+                {
+                    transientMessages.push_back({
+                        .role    = "user",
+                        .content = std::format(
+                            "[Context] The conversation occupied about {} at the previous request, which is the service's own token count for that request rather than a figure this harness computes, so the request you are reading is somewhat larger by whatever was added since. This note is shown for this request only and is never added to the conversation.",
+                            DescribeContextSize(*m_conversationTokens, m_contextWindowTokens)),
+                    });
+                }
                 json const payload = BuildChatPayload(m_conversationHistory, transientMessages, {
                     .modelName = m_modelName,
                     .tools = m_tools,
@@ -189,6 +201,8 @@ struct Session::Pimpl
                 {
                     turnRecord.SetUsage(exchange.usage);
                     m_lastUsage = exchange.usage;
+                    // The running estimate: this is the conversation the next request will carry.
+                    m_conversationTokens = EstimateConversationTokens(ParseTokenUsage(exchange.usage));
                 }
                 turnRecord.SetFinishReason(to_string(modelResponse.reason));
                 turnRecord.SetAssistantText(modelResponse.content);
@@ -385,6 +399,9 @@ struct Session::Pimpl
 
         // Every return path of the loop carries the usage, so the caller never has to know which one it was.
         result.usage = ParseTokenUsage(m_lastUsage);
+        // The caller gets the size and the window together instead of having to know where the figures live.
+        result.conversationTokens = EstimateConversationTokens(result.usage);
+        result.contextWindowTokens = m_contextWindowTokens;
 
         m_recorder.EndSession(static_cast<json>(result));
         return result;
@@ -410,6 +427,11 @@ struct Session::Pimpl
     unsigned                         m_maxTokens = 0;
     unsigned                         m_maxTurns = 0;
     unsigned                         m_currentTurn = 0;
+    // The window the conversation is measured against; 0 when the service declared none, so no capacity is known.
+    std::int64_t                     m_contextWindowTokens = 0;
+    // The size the conversation has reached, deliberately not reset when a new prompt starts because it describes the
+    // conversation that is still growing.
+    std::optional<std::int64_t>      m_conversationTokens;
     // The usage object the service reported for the most recent turn, kept so that a prompt's result can describe it;
     // empty when the service reported none, and reset at the start of every prompt.
     json                             m_lastUsage = json::object();
@@ -429,7 +451,9 @@ Session::PromptResult::operator nlohmann::json() const
         { "content"           , content            },
         { "turnsUsed"         , turnsUsed          },
         { "stoppedAtTurnLimit", stoppedAtTurnLimit },
-        { "usage"             , usage.ToJson()      }
+        { "usage"             , usage.ToJson()      },
+        { "conversationTokens", conversationTokens.has_value() ? json{ *conversationTokens } : json{ nullptr } },
+        { "contextWindowTokens", contextWindowTokens }
     };
 }
 

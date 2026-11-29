@@ -4,6 +4,7 @@
 
 #include "TestUtilities.h"
 
+#include <cstdint>
 #include <map>
 #include <print>
 #include <stdexcept>
@@ -109,6 +110,22 @@ int main()
         ExpectEqual(models[1], "qwen", "valid model id parsed");
         Expect(ParseAvailableModels("not json").empty(), "invalid models response");
         Expect(ParseAvailableModels(R"({"models":[]})").empty(), "missing data is unsupported");
+    }
+
+    std::println("Test ParseContextWindow");
+    {
+        auto const models = R"({"data":[
+            {"id":"before","context_length":4096},
+            {"id":"wanted","context_length":131072},
+            {"id":"after","context_length":8192}]})";
+        ExpectEqual(ParseContextWindow(models, "wanted"), std::int64_t{ 131072 }, "context_length of the wanted model");
+        ExpectEqual(ParseContextWindow(models, "before"), std::int64_t{ 4096 }, "context_length of another model");
+
+        auto const trainContext = R"({"data":[{"id":"wanted","meta":{"n_ctx_train":32768}}]})";
+        ExpectEqual(ParseContextWindow(trainContext, "wanted"), std::int64_t{ 32768 }, "meta.n_ctx_train fallback");
+        ExpectEqual(ParseContextWindow(trainContext, "missing"), std::int64_t{ 0 }, "unknown model has no window");
+        ExpectEqual(ParseContextWindow(R"({"models":[]})", "wanted"), std::int64_t{ 0 }, "missing data has no window");
+        ExpectEqual(ParseContextWindow("not json", "wanted"), std::int64_t{ 0 }, "malformed body has no window");
     }
 
     std::println("Test GetModelsPath");

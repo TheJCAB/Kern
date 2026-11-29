@@ -169,8 +169,8 @@ int main() try
         auto const largePath = tempDir / "large.txt";
         auto const smallPath = tempDir / "small.txt";
 
-        // A file just under the cap, so that one more small file is the request that goes over it.
-        std::string const largeContent(PromptFileMaxTotalBytes - 10, 'x');
+        // A file that fills the cap exactly, so that one more small file is the request that goes over it.
+        std::string const largeContent(PromptFileMaxTotalBytes, 'x');
         RawWriteTextFile(largePath, largeContent);
         RawWriteTextFile(smallPath, "x");
 
@@ -192,6 +192,7 @@ int main() try
             "the refusal message should name the byte limit");
         Expect(refusedRequest.message.contains("Send the exact same command again"),
             "the refusal message should say how to add the files anyway");
+        Expect(refusedRequest.message.contains("limited context window"), "the refusal message should say why the limit exists");
 
         PromptFileAddResult const forcedRequest = staging.Add({ &smallPath, 1 }, /*force=*/true);
         Expect(forcedRequest.ok, "forcing the same request should succeed");

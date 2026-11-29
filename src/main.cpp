@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <expected>
@@ -75,6 +76,8 @@ struct SessionSettings
     std::string workspaceInstructions;
     unsigned    maxTokens = 0; // 0 = no limit
     unsigned    maxTurns = 0; // 0 = no limit
+    // The context window every session of this process is measured against.
+    std::int64_t contextWindowTokens = 0;
     // Whether each session writes a transcript; --record off disables it.
     bool record = true;
     // Where transcripts go; empty means GetDefaultLogDirectory(), the per-user state directory when installed.
@@ -105,6 +108,8 @@ public:
             .content            = result.content,
             .turnsUsed          = result.turnsUsed,
             .stoppedAtTurnLimit = result.stoppedAtTurnLimit,
+            .conversationTokens = result.conversationTokens,
+            .contextWindowTokens = result.contextWindowTokens,
         };
     }
 
@@ -247,6 +252,7 @@ ToolsRuntimeContext MakeToolsRuntimeContext(SessionSettings settings)
                     .tools              = tools,
                     .maxTokens          = settings.maxTokens,
                     .maxTurns           = budget,
+                    .contextWindowTokens = settings.contextWindowTokens,
                     .identity           = SessionIdentity{ .parentId{ parentSessionId }, .role{ role }, .tag = settings.sessionTag },
                     .sessionDirectory   = settings.sessionDirectory,
                     .record             = settings.record,
@@ -414,6 +420,34 @@ std::vector<std::string> DiscoverModels(Endpoint const& endpoint)
         return {};
     }
 }
+// Asks the models API how large a context window `modelName` declares, or 0 when the service says nothing.
+// The window is optional metadata that OpenAI-compatible services mostly do not publish, so a missing
+// answer is normal rather than an error.
+std::int64_t DiscoverContextWindow(Endpoint const& endpoint, std::string const& modelName)
+{
+    std::string const modelsPath = GetModelsPath(endpoint.path);
+    if (modelsPath.empty() || modelName.empty())
+    {
+        return 0;
+    }
+
+    Endpoint modelsEndpoint = endpoint;
+    modelsEndpoint.path = modelsPath;
+    try
+    {
+        HttpResult const result = HttpGet(modelsEndpoint);
+        if (!result.IsSuccess())
+        {
+            return 0;
+        }
+        return ParseContextWindow(result.body, modelName);
+    }
+    catch (std::exception const& e)
+    {
+        Log(LogLevel::debug, "models API unavailable: {}", e.what());
+        return 0;
+    }
+}
 
 int Run(CommandLineOptions const& options)
 {
@@ -442,6 +476,13 @@ int Run(CommandLineOptions const& options)
         std::println("Using model: {}", settings.model);
     }
 
+    // Every session of this process reports its conversation size against this one window, resolved once so that the
+    // figure means the same thing everywhere; an undeclared window falls back to a conservative default rather than
+    // suppressing the figure, because an approximate size is more useful to the orchestrator than none at all.
+    std::int64_t const declaredContextWindow = DiscoverContextWindow(settings.endpoint, settings.model);
+    settings.contextWindowTokens = declaredContextWindow > 0 ? declaredContextWindow : DefaultContextWindowTokens;
+    std::println("Context window: {} tokens{}", DescribeTokenCount(settings.contextWindowTokens), declaredContextWindow > 0 ? "" : " (assumed: the service declares none)");
+
     // The runtime context is appended last so it is the final thing the orchestrator reads.
     std::string const systemPrompt = RawReadTextFile(GetRuntimeDataDirectory() / "MainSystemPrompt.txt") + settings.commonSystemPrompt
                                      + BuildToolPromptFragments(MainTools) + settings.workspaceInstructions
@@ -462,6 +503,7 @@ int Run(CommandLineOptions const& options)
         .tools              = MainTools,
         .maxTokens          = settings.maxTokens,
         .maxTurns           = settings.maxTurns,
+        .contextWindowTokens = settings.contextWindowTokens,
         .identity           = SessionIdentity{ .role = "main", .tag = settings.sessionTag },
         .sessionDirectory   = settings.sessionDirectory,
         .record             = settings.record,
@@ -587,16 +629,14 @@ int Run(CommandLineOptions const& options)
                     }
                     std::string const line = commandLine(command);
                     bool const force = line == lastRefusedStagingCommand;
+                    std::filesystem::path const root = std::filesystem::current_path();
 
-                    // An oversized match set is meant to be visible, so a request that is not forced stops
-                    // one match past the file cap instead of silently truncating the set.
-                    GlobOptions globOptions;
-                    globOptions.maxResults = force ? 0 : PromptFileMaxFiles + 1;
-
+                    // The whole match set is kept even when it is oversized, because a refusal reports the aggregate
+                    // size of the files it would have staged, and that needs every match.
                     GlobMatches matches;
                     try
                     {
-                        matches = Glob(std::filesystem::current_path(), command.argument, globOptions);
+                        matches = Glob(root, command.argument);
                     }
                     catch (GlobPatternError const& error)
                     {
@@ -611,13 +651,32 @@ int Run(CommandLineOptions const& options)
 
                     if (!force && matches.totalMatches > PromptFileMaxFiles)
                     {
-                        std::println("Refused: the pattern matches {} file(s), over the limits of {} file(s) and {} bytes, so nothing was added. Send the exact same command again to add them anyway.",
-                            matches.totalMatches, PromptFileMaxFiles, PromptFileMaxTotalBytes);
+                        // The sizes come from the file system rather than from the contents, so an oversized set is
+                        // measured without reading any of it.
+                        auto addBytes = [&root](std::size_t total, GlobResult const& match) -> std::size_t
+                        {
+                            if (match.type != std::filesystem::file_type::regular)
+                            {
+                                return total;
+                            }
+
+                            std::error_code error;
+                            std::uintmax_t const size = std::filesystem::file_size(root / match.name, error);
+                            if (error)
+                            {
+                                return total;
+                            }
+
+                            return total + static_cast<std::size_t>(size);
+                        };
+                        std::size_t const matchedBytes = std::ranges::fold_left(matches.matches, std::size_t{ 0 }, addBytes);
+
+                        std::println("Refused: the pattern matches {} file(s) totalling {} bytes, over the limits of {} file(s) and {} bytes, so nothing was added. {}",
+                            matches.totalMatches, matchedBytes, PromptFileMaxFiles, PromptFileMaxTotalBytes, PromptFileCapExplanation);
                         lastRefusedStagingCommand = line;
                         break;
                     }
 
-                    std::filesystem::path const root = std::filesystem::current_path();
                     std::vector<std::filesystem::path> paths;
                     paths.reserve(matches.matches.size());
                     for (GlobResult const& match : matches.matches)
@@ -689,14 +748,22 @@ int Run(CommandLineOptions const& options)
         }
 
         // What the prompt cost, when the service reported it at all: one line, and nothing when it reported nothing.
-        // The prompt tokens of the last turn are the size of the conversation the next request carries.
+        // The context figure is the conversation as this prompt left it, so it already includes the answer the
+        // request produced; a service that reported no usage simply gets no figure.
         if (result.usage.HasAny())
         {
-            std::string line = std::format("[usage] {}", result.usage.Describe());
-            if (result.usage.promptTokens.has_value())
+            std::string line = std::format("\n\n[usage] {}", result.usage.Describe());
+            // `conversationTokens` is the conversation as this prompt left it, measured against the window this session
+            // uses, and reasoning is already excluded from it because it never enters the conversation.
+            if (result.conversationTokens.has_value())
             {
-                line += std::format("; the next request carries about {} tokens of conversation",
-                    DescribeTokenCount(*result.usage.promptTokens));
+                line += std::format("; the next request starts at about {} plus whatever is added next",
+                    DescribeContextSize(*result.conversationTokens, result.contextWindowTokens));
+                if (declaredContextWindow <= 0)
+                {
+                    // The figure rests on the fallback window, so the line says so rather than letting the percentage look measured.
+                    line += "; the window is assumed, because the service declares none";
+                }
             }
             std::println("{}", line);
         }

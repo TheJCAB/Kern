@@ -75,6 +75,8 @@ Enter prompt: /bye
 
 A line is a command only when it starts with `/` followed directly by a command word: `/ hello`, `//comment` and `/?` are sent to the model as prompt text, and a prompt given on the command line is never a command. The same holds for a prompt read from a file with `--prompt-file`: the file's contents are prompt text, never a command. An unknown command is reported instead of being sent to the model. End of input (Ctrl+D, or Ctrl+Z on Windows) ends the session without an error; `/bye` does the same explicitly.
 
+After each prompt Kern prints a `[usage]` line with the token counts the service reported for that request and an estimate of how much of the model's context window the conversation now occupies, for example `[usage] prompt 111,546 + completion 5,000 = 116,546 total tokens; the next request starts at about 116,546 of 131,072 tokens (88%) plus whatever is added next`. The estimate leaves out reasoning tokens, which are shown while a response streams but never enter the conversation, and it describes the conversation as the last request left it, so the next request is larger by whatever is added to it. The window itself comes from the service's model list; when the service declares none, Kern assumes 131,072 tokens and says so on the `Context window:` line it prints at startup.
+
 ## Prompt files
 
 A long or multi-line prompt, including one that contains non-ASCII text, is easier to keep in a file than to quote on the command line:
@@ -84,6 +86,8 @@ A long or multi-line prompt, including one that contains non-ASCII text, is easi
 ```
 
 Kern reads the file verbatim as the first prompt, newlines included, so the model sees a multi-line prompt, and then continues in the REPL as usual. A leading UTF-8 byte order mark is dropped so that files saved by Windows editors work. The option may be repeated: if no prompt argument is given, the first file supplies the prompt and the remaining files are supplied to the model in the same standard user conversation message as named JSON prompt files; if a prompt argument is given, the prompt and every prompt file are combined into one user conversation message. An unreadable file aborts the run with an error.
+
+A file can also be added to the next prompt from the REPL: `/prompt-file PATH` stages one file by path instead of supplying the whole prompt, and `/prompt-files GLOB` stages every file the pattern matches in the working directory. Both are one-shot, both may be repeated to add more files to the same prompt, and both report what they staged. A staged file is permanent context, because once it is sent it stays in the conversation for every turn that follows, so one command may add at most 10 files totalling 32 KB: a command that would go over either cap adds nothing and says how many files and how many bytes it matched, and sending the exact same command again adds them anyway.
 
 ## Install
 

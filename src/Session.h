@@ -6,11 +6,17 @@
 #include "TokenUsage.h"
 #include "ToolUtilities.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+
+// The window to assume only when the service declares none: the conversation size is reported against a window the
+// harness otherwise cannot know, and a conservative window is better than none.
+inline constexpr std::int64_t DefaultContextWindowTokens = 128 * 1024;
 
 class Session
 {
@@ -25,6 +31,11 @@ public:
         // i.e. the task was not finished.
         // The usage the service reported for the final turn of this prompt, and empty when it reported none.
         TokenUsage  usage{};
+        // The size of the conversation as this prompt left it: the prompt tokens of the last request plus the answer
+        // tokens that stayed in the history, so reasoning is already excluded. Empty when the service reported no usage.
+        std::optional<std::int64_t> conversationTokens;
+        // The window `conversationTokens` is measured against, and 0 when no window is known.
+        std::int64_t contextWindowTokens = 0;
         bool        stoppedAtTurnLimit = false;
 
         operator nlohmann::json() const;
@@ -38,6 +49,7 @@ public:
         std::span<ToolDefinition const> tools;
         unsigned                        maxTokens = 0; // 0 = don't send a limit
         unsigned                        maxTurns = 0; // 0 = no limit
+        std::int64_t                    contextWindowTokens = 0; // The window the conversation is measured against; 0 = unknown, so the size is reported without a capacity.
         // Which session this is: an empty `id` means "derive it from the log id", an empty `role`
         // means "main", and `tag` is a free-form label such as `tool-schema-v3`.
         SessionIdentity                 identity{};

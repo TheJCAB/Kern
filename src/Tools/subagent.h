@@ -3,6 +3,7 @@
 #include <FileUtilities.h>
 #include <RuntimePaths.h>
 #include <SubagentSessions.h>
+#include <TokenUsage.h>
 #include <ToolUtilities.h>
 
 #include <cstddef>
@@ -28,6 +29,9 @@ inline json ErrorResult(std::string_view errorCode, std::string_view summary)
         { "status"            , "error"   },
         { "errorCode"         , errorCode },
         { "stoppedAtTurnLimit", false     },
+        { "context_tokens"    , json{ nullptr } },
+        { "context_window"    , 0u        },
+        { "context_size"      , json{ nullptr } },
         { "turns_used"        , 0u        },
         { "turns_allowed"     , 0u        },
         { "summary"           , summary   },
@@ -109,6 +113,9 @@ inline json RunSubagent(ToolsRuntimeContext const& context, std::string_view par
                 { "status"            , "released"               },
                 { "errorCode"         , ""                       },
                 { "stoppedAtTurnLimit", false                    },
+                { "context_tokens"    , json{ nullptr }          },
+                { "context_window"    , 0u                       },
+                { "context_size"      , json{ nullptr }          },
                 { "turns_used"        , 0u                       },
                 { "turns_allowed"     , 0u                       },
                 { "summary"           , std::format("released subagent session '{}'; its history is gone and it can never be resumed", *sessionId) },
@@ -179,6 +186,10 @@ inline json RunSubagent(ToolsRuntimeContext const& context, std::string_view par
             { "status"            , std::move(status)         },
             { "errorCode"         , result.errorCode          },
             { "stoppedAtTurnLimit", result.stoppedAtTurnLimit },
+            { "context_tokens"    , result.conversationTokens.has_value() ? json{ *result.conversationTokens } : json{ nullptr } },
+            { "context_window"    , result.contextWindowTokens },
+            // `context_size` phrases the same two figures as one readable phrase such as `113,387 of 131,072 tokens (86%)`.
+            { "context_size"      , result.conversationTokens.has_value() ? json{ DescribeContextSize(*result.conversationTokens, result.contextWindowTokens) } : json{ nullptr } },
             { "turns_used"        , result.turnsUsed          },
             { "turns_allowed"     , result.turnsAllowed       },
             { "summary"           , result.content            },

@@ -1,5 +1,6 @@
 #include "TokenUsage.h"
 
+#include <algorithm>
 #include <format>
 #include <limits>
 #include <string>
@@ -61,7 +62,7 @@ std::optional<std::int64_t> FirstCount(json const& object, std::vector<std::stri
 
 bool TokenUsage::HasAny() const
 {
-    return promptTokens.has_value() || completionTokens.has_value() || totalTokens.has_value() || cachedTokens.has_value();
+    return promptTokens.has_value() || completionTokens.has_value() || reasoningTokens.has_value() || totalTokens.has_value() || cachedTokens.has_value();
 }
 
 json TokenUsage::ToJson() const
@@ -74,6 +75,10 @@ json TokenUsage::ToJson() const
     if (completionTokens.has_value())
     {
         object["completionTokens"] = *completionTokens;
+    }
+    if (reasoningTokens.has_value())
+    {
+        object["reasoningTokens"] = *reasoningTokens;
     }
     if (totalTokens.has_value())
     {
@@ -121,7 +126,17 @@ std::string TokenUsage::Describe() const
 
     if (completionTokens.has_value())
     {
-        join(std::format("completion {}", DescribeTokenCount(*completionTokens)), " + ");
+        std::string part = std::format("completion {}", DescribeTokenCount(*completionTokens));
+        if (reasoningTokens.has_value())
+        {
+            part += std::format(" ({} reasoning)", DescribeTokenCount(*reasoningTokens));
+        }
+        join(std::move(part), " + ");
+    }
+    else if (reasoningTokens.has_value())
+    {
+        // A reasoning figure with no completion figure to hang it on is still worth reporting on its own.
+        join(std::format("reasoning {}", DescribeTokenCount(*reasoningTokens)), " + ");
     }
 
     if (totalTokens.has_value())
@@ -144,6 +159,25 @@ TokenUsage ParseTokenUsage(json const& usage)
     parsed.promptTokens     = FirstCount(usage, { "prompt_tokens", "prompt_eval_count", "input_tokens" });
     parsed.completionTokens = FirstCount(usage, { "completion_tokens", "eval_count", "output_tokens" });
     parsed.totalTokens      = FirstCount(usage, { "total_tokens" });
+
+    // Reasoning is counted inside `completion_tokens`, so it is read to be subtracted from the conversation size rather
+    // than to be reported as extra work on top of the completion. Services nest it under one of two detail objects or
+    // report it as a flat figure, and the first shape that yields a count wins.
+    if (auto const it = usage.find("completion_tokens_details"); it != usage.end() && it->is_object())
+    {
+        parsed.reasoningTokens = FirstCount(*it, { "reasoning_tokens", "reasoning" });
+    }
+    if (!parsed.reasoningTokens.has_value())
+    {
+        if (auto const it = usage.find("output_tokens_details"); it != usage.end() && it->is_object())
+        {
+            parsed.reasoningTokens = FirstCount(*it, { "reasoning_tokens" });
+        }
+    }
+    if (!parsed.reasoningTokens.has_value())
+    {
+        parsed.reasoningTokens = FirstCount(usage, { "reasoning_tokens", "reasoning_output_tokens" });
+    }
 
     // Only the service's own total is authoritative; deriving one from a single figure would invent the other half.
     if (!parsed.totalTokens.has_value() && parsed.promptTokens.has_value() && parsed.completionTokens.has_value())
@@ -171,6 +205,34 @@ TokenUsage ParseTokenUsage(json const& usage)
     }
 
     return parsed;
+}
+
+std::optional<std::int64_t> EstimateConversationTokens(TokenUsage const& usage)
+{
+    if (!usage.promptTokens.has_value())
+    {
+        return std::nullopt;
+    }
+
+    // The answer that stays in the history is the completion less whatever the model spent thinking, and a service
+    // that reports more reasoning than completion still contributes no answer rather than a negative one.
+    std::int64_t const reasoningTokens = usage.reasoningTokens.value_or(0);
+    std::int64_t const answerTokens    = std::max<std::int64_t>(std::int64_t{ 0 }, usage.completionTokens.value_or(0) - reasoningTokens);
+    return *usage.promptTokens + answerTokens;
+}
+
+std::string DescribeContextSize(std::int64_t const tokens, std::int64_t const windowTokens)
+{
+    if (windowTokens <= 0)
+    {
+        return std::format("{} tokens", DescribeTokenCount(tokens));
+    }
+
+    // Cap the count at the window before scaling it, so a conversation that overflows its window reads as a full 100%
+    // instead of more, and so the multiplication stays within the range of the count.
+    std::int64_t const filled     = std::min(tokens, windowTokens);
+    std::int64_t const percentage = filled * 100 / windowTokens;
+    return std::format("{} of {} tokens ({}%)", DescribeTokenCount(tokens), DescribeTokenCount(windowTokens), percentage);
 }
 
 std::string DescribeTokenCount(std::int64_t const count)

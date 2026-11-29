@@ -126,7 +126,7 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
                 {
                     if (modelResponse.reasoning.empty())
                     {
-                        std::print("\nreasoning>\n\n  | ");
+                        std::print("\n\n\n-----------------------------\nreasoning>\n\n  | ");
                     }
                     auto reasoning = modelResponseDelta.reasoning;
                     ReplaceNewlinesIn(reasoning, "\n  | ");
@@ -138,7 +138,7 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
             {
                 if (modelResponse.content.empty())
                 {
-                    std::println("\nassistant>\n");
+                    std::println("\n\n\n-----------------------------\nassistant>\n");
                 }
                 std::print("{}", modelResponseDelta.content);
                 modelResponse.content += modelResponseDelta.content;

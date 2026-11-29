@@ -2,6 +2,7 @@
 
 #include "Endpoint.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -43,5 +44,8 @@ ServiceDefinition const& FindService(std::span<ServiceDefinition const> services
 // or the endpoint is plain http to a non-loopback host that isn't marked allowInsecure.
 Endpoint ResolveService(ServiceDefinition const& service, std::span<std::unique_ptr<CredentialSource> const> credentialSources);
 
-// Parses an OpenAI-compatible /v1/models response. Invalid or unsupported bodies return no models.
+std::vector<std::string> ParseAvailableModels(std::string_view jsonText);
+
+// The context window the models response declares for modelName, or 0 when the body says nothing about it.
+std::int64_t ParseContextWindow(std::string_view jsonText, std::string_view modelName);
 std::vector<std::string> ParseAvailableModels(std::string_view jsonText);

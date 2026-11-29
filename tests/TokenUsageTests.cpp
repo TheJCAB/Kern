@@ -126,6 +126,36 @@ try
         ExpectEqual(ParseTokenUsage(json{ { "total_tokens", 1000 } }).Describe(), std::string("1,000 total tokens"),
             "a lone total is described without a separator");
     }
+
+    std::println("Test reasoning tokens are read, reported and subtracted from the conversation size");
+    {
+        json const usage = json::parse(R"({
+            "prompt_tokens": 200000,
+            "completion_tokens": 5000,
+            "total_tokens": 205000,
+            "completion_tokens_details": { "reasoning_tokens": 4200 }
+        })");
+
+        TokenUsage const parsed = ParseTokenUsage(usage);
+        ExpectEqual(parsed.reasoningTokens.value_or(-1), std::int64_t{ 4200 }, "the reasoning tokens are read");
+        ExpectEqual(parsed.ToJson().size(), std::size_t{ 4 }, "the reasoning figure is in the JSON too");
+        ExpectEqual(parsed.ToJson().value("reasoningTokens", -1), std::int64_t{ 4200 }, "the JSON keeps the service's names");
+        ExpectEqual(parsed.Describe(), std::string("prompt 200,000 + completion 5,000 (4,200 reasoning) = 205,000 total tokens"),
+            "the reasoning is reported as part of the completion");
+        ExpectEqual(EstimateConversationTokens(parsed).value_or(-1), std::int64_t{ 200800 },
+            "the conversation is the prompt plus the answer without the reasoning");
+        ExpectEqual(DescribeContextSize(200800, 131072), std::string("200,800 of 131,072 tokens (100%)"),
+            "a conversation beyond its window is a full 100%");
+        ExpectEqual(DescribeContextSize(1000, 0), std::string("1,000 tokens"), "no window is described as a bare count");
+    }
+
+    std::println("Test the conversation size needs a prompt figure and counts a whole completion with no breakdown");
+    {
+        Expect(!EstimateConversationTokens(ParseTokenUsage(json{ { "completion_tokens", 20 } })).has_value(),
+            "a usage without a prompt figure cannot size the conversation");
+        ExpectEqual(EstimateConversationTokens(ParseTokenUsage(json{ { "prompt_tokens", 100 }, { "completion_tokens", 20 } })).value_or(-1),
+            std::int64_t{ 120 }, "a service reporting no breakdown counts the whole completion");
+    }
 }
 catch (std::exception const& error)
 {

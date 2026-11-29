@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
@@ -42,6 +43,10 @@ struct SubagentTurnOutcome
     // Turns spent over the whole lifetime of the session, never reset by a resume.
     unsigned    turnsUsed = 0;
     bool        stoppedAtTurnLimit = false;
+    // The subagent's own conversation at its last request, and the window it is measured against; empty when the
+    // service reported no usage.
+    std::optional<std::int64_t> conversationTokens;
+    std::int64_t                contextWindowTokens = 0;
 };
 
 // One live subagent session: everything the registry needs from it, so that the registry, the tools and
@@ -81,6 +86,10 @@ struct SubagentRunResult
     unsigned    turnsUsed = 0;
     unsigned    turnsAllowed = 0;
     bool        stoppedAtTurnLimit = false;
+    // The subagent's own conversation at its last request, and the window it is measured against, so the call can
+    // report how full that subagent's context is; empty when the service reported no usage.
+    std::optional<std::int64_t> conversationTokens;
+    std::int64_t                contextWindowTokens = 0;
 };
 
 // A call that could not run at all, reported to the model as a tool error.
@@ -219,7 +228,9 @@ public:
                                   .content            = outcome.content,
                                   .turnsUsed          = entry->turnsUsed,
                                   .turnsAllowed       = entry->turnsAllowed,
-                                  .stoppedAtTurnLimit = outcome.stoppedAtTurnLimit };
+                                  .stoppedAtTurnLimit = outcome.stoppedAtTurnLimit,
+                                  .conversationTokens = outcome.conversationTokens,
+                                  .contextWindowTokens = outcome.contextWindowTokens };
     }
 
     // Forgets one live session, destroying it and every byte of its history. Returns false when no such

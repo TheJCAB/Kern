@@ -87,4 +87,5 @@ void PrintPromptCommands()
         std::println("  /{:<12}{}", entry.name, entry.usage);
     }
     std::println("Anything else is sent to the model as a prompt.");
+    std::println("After each prompt the [usage] line reports the tokens the service counted for the request and how full the model's context window is.");
 }

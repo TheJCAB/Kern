@@ -6,13 +6,17 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
-// A prompt file is permanent context: it is re-sent with every turn after the prompt it was staged
-// for, so these caps bound what one prompt may add to the conversation rather than what one read
-// costs.
+// A prompt file is permanent context: once staged it stays in the conversation for every turn that
+// follows, so these caps bound how much of the model's limited context window one prompt command may
+// claim for good.
 constexpr std::size_t PromptFileMaxFiles      = 10;
 constexpr std::size_t PromptFileMaxTotalBytes = 32 * 1024;
+// The tail every cap refusal shares, so that the wording can never drift between the two places that
+// refuse over the caps: the staging class itself and the glob match count in the REPL.
+inline constexpr std::string_view PromptFileCapExplanation = "The limits exist because a staged prompt file stays in the conversation for every later turn, so they bound how much of the model's limited context window one command may claim. Send the exact same command again to add them anyway.";
 
 // The outcome of one staging request: `refused` means the caps were exceeded and the request was
 // not forced, and `message` is a complete, ready-to-print sentence describing what happened.

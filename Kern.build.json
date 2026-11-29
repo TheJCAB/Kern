@@ -3,7 +3,8 @@
         "commands": [
             { "command": "cmake", "arguments": [ "--preset", "MSVC-Kern-Test"   ], "timeoutSeconds": 600, "platforms": [ "Windows" ] },
             { "command": "cmake", "arguments": [ "--preset", "Clang-Kern-Test"  ], "timeoutSeconds": 600, "platforms": [ "Linux" ] },
-            { "command": "cmake", "arguments": [ "--build", "./build/Kern-Test" ], "timeoutSeconds": 600 }
+            { "command": "cmake", "arguments": [ "--build", "./build/Kern-Test" ], "timeoutSeconds": 600 },
+            { "command": "ctest", "arguments": [ "--output-on-failure"          ], "timeoutSeconds": 600, "workingDirectory": "./build/Kern-Test" }
         ]
     }
 }

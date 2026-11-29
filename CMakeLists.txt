@@ -30,7 +30,9 @@ CPMAddPackage(URI "gh:nlohmann/json@3.12.0" OPTIONS "JSON_BuildTests OFF")
 # HTTPS is mandatory: API keys must never travel over unencrypted connections to remote services.
 CPMAddPackage(NAME httplib GITHUB_REPOSITORY yhirose/cpp-httplib VERSION 0.51.0 OPTIONS "HTTPLIB_REQUIRE_OPENSSL ON" "HTTPLIB_INSTALL OFF")
 
-add_executable(kern
+# Everything the program does lives in this static library, so that the tests link the same translation units
+# instead of compiling them a second time.
+add_library(kern_core STATIC
     src/BuildCommand.cpp        src/BuildCommand.h
     src/Credentials.cpp         src/Credentials.h
     src/CommandLine.cpp         src/CommandLine.h
@@ -72,15 +74,13 @@ add_executable(kern
     src/Tools/read_file_chunk.h
     src/Tools/research.h
     src/Tools/write_file.h
-
-    src/main.cpp
 )
 
-target_compile_features(kern PRIVATE cxx_std_23)
+target_compile_features(kern_core PUBLIC cxx_std_23)
 
-target_include_directories(kern PRIVATE src)
+target_include_directories(kern_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
-target_link_libraries(kern PRIVATE nlohmann_json::nlohmann_json httplib::httplib)
+target_link_libraries(kern_core PUBLIC nlohmann_json::nlohmann_json httplib::httplib)
 
 # Where the installed program keeps its runtime data (system prompts), under the install prefix.
 set(KERN_INSTALL_DATA_SUBDIRECTORY ${CMAKE_INSTALL_DATADIR}/kern/data)
@@ -95,7 +95,12 @@ else()
          "/kern-install-prefix/${KERN_INSTALL_DATA_SUBDIRECTORY}")
 endif()
 
-target_compile_definitions(kern PRIVATE KERN_INSTALL_DATA_DIR_RELATIVE="${KERN_INSTALL_DATA_DIR_RELATIVE}")
+target_compile_definitions(kern_core PRIVATE KERN_INSTALL_DATA_DIR_RELATIVE="${KERN_INSTALL_DATA_DIR_RELATIVE}")
+
+# The executable is only the entry point; all of its behaviour comes from the library.
+add_executable(kern src/main.cpp)
+
+target_link_libraries(kern PRIVATE kern_core)
 
 set(RUNTIME_DATA_DESTINATION $<TARGET_FILE_DIR:kern>/data)
 

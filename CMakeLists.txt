@@ -67,8 +67,10 @@ add_library(kern_core STATIC
     src/Tools/build.h
     src/Tools/delete_file.h
     src/Tools/edit_file_lines.h
+    src/Tools/git.h
     src/Tools/glob.h
     src/Tools/grep.h
+    src/Tools/historian.h
     src/Tools/implement.h
     src/Tools/note.h
     src/Tools/read_file_chunk.h

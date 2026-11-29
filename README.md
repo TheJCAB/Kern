@@ -4,12 +4,13 @@ This workspace contains a minimal C++20 agent harness that can call a local llam
 
 - glob(pattern, root_dir)
 - grep(pattern, file_path)
+- git(command, count)
 - read_file_chunk(path, start_line, end_line)
 - edit_file_lines(path, operation, start_line, ...)
 - write_file(path, content)
 - build()
 
-It also includes two specialized subagent tools: researcher and implementer. Each agent (the main orchestrator and the subagents) receives a subset of the tools as required by their mandate.
+It also includes three specialized subagent tools: researcher, implementer and historian. Each agent (the main orchestrator and the subagents) receives a subset of the tools as required by their mandate.
 
 ## Build
 

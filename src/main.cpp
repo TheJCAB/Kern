@@ -19,6 +19,7 @@
 #include "TurnLimitRecovery.h"
 
 #include "Tools/delete_file.h"
+#include "Tools/historian.h"
 #include "Tools/implement.h"
 #include "Tools/note.h"
 #include "Tools/read_file_chunk.h"
@@ -60,6 +61,7 @@ constexpr ToolDefinition MainTools[] =
 {
     Tools::research::Definition,
     Tools::implement::Definition,
+    Tools::historian::Definition,
     read_file_chunk,
     note,
     delete_file,

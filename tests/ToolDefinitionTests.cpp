@@ -3,6 +3,7 @@
 #include "TestUtilities.h"
 
 #include "Tools/delete_file.h"
+#include "Tools/historian.h"
 #include "Tools/implement.h"
 #include "Tools/note.h"
 #include "Tools/read_file_chunk.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <print>
 #include <ranges>
 #include <span>
@@ -20,21 +22,23 @@
 namespace
 {
 
-// MainTools lives in src/main.cpp:53-60, in that file's unnamed namespace, so it is unreachable from a test TU:
+// MainTools lives in src/main.cpp:60-68, in that file's unnamed namespace, so it is unreachable from a test TU:
 // its members are named individually here, in the same order and with the same membership.
-consteval auto MainToolNames() -> std::array<std::string_view, 5>
+consteval auto MainToolNames() -> std::array<std::string_view, 6>
 {
     return { Tools::research::Definition.name,
              Tools::implement::Definition.name,
+             Tools::historian::Definition.name,
              read_file_chunk.name,
              note.name,
              delete_file.name };
 }
 
-consteval auto MainToolDescriptions() -> std::array<std::string_view, 5>
+consteval auto MainToolDescriptions() -> std::array<std::string_view, 6>
 {
     return { Tools::research::Definition.description,
              Tools::implement::Definition.description,
+             Tools::historian::Definition.description,
              read_file_chunk.description,
              note.description,
              delete_file.description };
@@ -108,10 +112,11 @@ constexpr bool RepeatsDescription(std::string_view const fragment, std::string_v
            (description.find(fragment) != std::string_view::npos || fragment.find(description) != std::string_view::npos);
 }
 
-consteval auto MainToolFragmentDuplication() -> std::array<bool, 5>
+consteval auto MainToolFragmentDuplication() -> std::array<bool, 6>
 {
     return { RepeatsDescription(Tools::research::Definition.promptFragment, Tools::research::Definition.description),
              RepeatsDescription(Tools::implement::Definition.promptFragment, Tools::implement::Definition.description),
+             RepeatsDescription(Tools::historian::Definition.promptFragment, Tools::historian::Definition.description),
              RepeatsDescription(read_file_chunk.promptFragment, read_file_chunk.description),
              RepeatsDescription(note.promptFragment, note.description),
              RepeatsDescription(delete_file.promptFragment, delete_file.description) };
@@ -145,6 +150,181 @@ consteval auto ImplementToolFragmentDuplication() -> std::array<bool, std::size(
     return repeats;
 }
 
+consteval auto HistorianToolNames() -> std::array<std::string_view, std::size(Tools::historian::Tools)>
+{
+    constexpr std::size_t Count = std::size(Tools::historian::Tools);
+
+    std::array<std::string_view, Count> names{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        names[index] = Tools::historian::Tools[index].name;
+    }
+
+    return names;
+}
+
+consteval auto HistorianToolDescriptions() -> std::array<std::string_view, std::size(Tools::historian::Tools)>
+{
+    constexpr std::size_t Count = std::size(Tools::historian::Tools);
+
+    std::array<std::string_view, Count> descriptions{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        descriptions[index] = Tools::historian::Tools[index].description;
+    }
+
+    return descriptions;
+}
+
+consteval auto HistorianToolFragmentDuplication() -> std::array<bool, std::size(Tools::historian::Tools)>
+{
+    constexpr std::size_t Count = std::size(Tools::historian::Tools);
+
+    std::array<bool, Count> repeats{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        repeats[index] = RepeatsDescription(Tools::historian::Tools[index].promptFragment, Tools::historian::Tools[index].description);
+    }
+
+    return repeats;
+}
+
+// The turn budget a subagent tool documents in its `turns` description ("Defaults to N") must be the budget the
+// runtime actually grants when a call names none, so the number is read out of the prose and compared with it.
+constexpr auto DocumentedDefaultTurnBudget(std::string_view const description) -> std::int64_t
+{
+    constexpr std::string_view Marker = "Defaults to ";
+
+    std::size_t const marker = description.find(Marker);
+    if (marker == std::string_view::npos)
+    {
+        return -1;
+    }
+
+    std::int64_t budget = 0;
+    std::size_t  digits = 0;
+
+    for (std::size_t index = marker + Marker.size(); index < description.size(); ++index)
+    {
+        char const digit = description[index];
+        if (digit < '0' || digit > '9')
+        {
+            break;
+        }
+
+        budget = budget * 10 + (digit - '0');
+        ++digits;
+    }
+
+    return digits == 0 ? -1 : budget;
+}
+
+// The parameter surface of the two subagent tools. `research` and `historian` declare the same optional parameters,
+// so the index each name is read at is written out instead of looped over: the std::get type at that index pins the
+// declared type as well, and a parameter inserted, removed or retyped anywhere fails to compile instead of silently
+// changing what the model is told these tools take.
+consteval auto ResearchToolName() -> std::string_view
+{
+    return Tools::research::Definition.name;
+}
+
+consteval auto ResearchPromptFragment() -> std::string_view
+{
+    return Tools::research::Definition.promptFragment;
+}
+
+consteval auto ResearchRequiredParameterNames() -> std::array<std::string_view, std::size(Tools::research::RequiredParameters)>
+{
+    constexpr std::size_t Count = std::size(Tools::research::RequiredParameters);
+
+    std::array<std::string_view, Count> names{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        names[index] = std::get<StringToolParameter>(Tools::research::RequiredParameters[index]).name;
+    }
+
+    return names;
+}
+
+consteval auto ResearchOptionalParameterNames() -> std::array<std::string_view, std::size(Tools::research::OptionalParameters)>
+{
+    return { std::get<StringToolParameter>(Tools::research::OptionalParameters[0]).name,
+             std::get<IntegerToolParameter>(Tools::research::OptionalParameters[1]).name,
+             std::get<BoolToolParameter>(Tools::research::OptionalParameters[2]).name };
+}
+
+consteval auto ResearchTurnsBounds() -> std::array<std::int64_t, 2>
+{
+    IntegerToolParameter const& turns = std::get<IntegerToolParameter>(Tools::research::OptionalParameters[1]);
+
+    return { turns.minimum.value_or(0), turns.maximum.value_or(0) };
+}
+
+consteval auto ResearchTurnsDocumentedDefault() -> std::int64_t
+{
+    return DocumentedDefaultTurnBudget(std::get<IntegerToolParameter>(Tools::research::OptionalParameters[1]).description);
+}
+
+consteval auto HistorianToolName() -> std::string_view
+{
+    return Tools::historian::Definition.name;
+}
+
+consteval auto HistorianPromptFragment() -> std::string_view
+{
+    return Tools::historian::Definition.promptFragment;
+}
+
+consteval auto HistorianRequiredParameterNames() -> std::array<std::string_view, std::size(Tools::historian::RequiredParameters)>
+{
+    constexpr std::size_t Count = std::size(Tools::historian::RequiredParameters);
+
+    std::array<std::string_view, Count> names{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        names[index] = std::get<StringToolParameter>(Tools::historian::RequiredParameters[index]).name;
+    }
+
+    return names;
+}
+
+consteval auto HistorianOptionalParameterNames() -> std::array<std::string_view, std::size(Tools::historian::OptionalParameters)>
+{
+    return { std::get<StringToolParameter>(Tools::historian::OptionalParameters[0]).name,
+             std::get<IntegerToolParameter>(Tools::historian::OptionalParameters[1]).name,
+             std::get<BoolToolParameter>(Tools::historian::OptionalParameters[2]).name };
+}
+
+consteval auto HistorianTurnsBounds() -> std::array<std::int64_t, 2>
+{
+    IntegerToolParameter const& turns = std::get<IntegerToolParameter>(Tools::historian::OptionalParameters[1]);
+
+    return { turns.minimum.value_or(0), turns.maximum.value_or(0) };
+}
+
+consteval auto HistorianTurnsDocumentedDefault() -> std::int64_t
+{
+    return DocumentedDefaultTurnBudget(std::get<IntegerToolParameter>(Tools::historian::OptionalParameters[1]).description);
+}
+
+constexpr auto researchToolName = ResearchToolName();
+constexpr auto researchPromptFragment = ResearchPromptFragment();
+constexpr auto researchRequiredParameterNames = ResearchRequiredParameterNames();
+constexpr auto researchOptionalParameterNames = ResearchOptionalParameterNames();
+constexpr auto researchTurnsBounds = ResearchTurnsBounds();
+constexpr auto researchTurnsDocumentedDefault = ResearchTurnsDocumentedDefault();
+constexpr auto historianToolName = HistorianToolName();
+constexpr auto historianPromptFragment = HistorianPromptFragment();
+constexpr auto historianRequiredParameterNames = HistorianRequiredParameterNames();
+constexpr auto historianOptionalParameterNames = HistorianOptionalParameterNames();
+constexpr auto historianTurnsBounds = HistorianTurnsBounds();
+constexpr auto historianTurnsDocumentedDefault = HistorianTurnsDocumentedDefault();
+
 constexpr auto mainToolNames = MainToolNames();
 constexpr auto mainToolDescriptions = MainToolDescriptions();
 constexpr auto researchToolNames = ResearchToolNames();
@@ -154,6 +334,9 @@ constexpr auto implementToolDescriptions = ImplementToolDescriptions();
 constexpr auto mainToolFragmentDuplication = MainToolFragmentDuplication();
 constexpr auto researchToolFragmentDuplication = ResearchToolFragmentDuplication();
 constexpr auto implementToolFragmentDuplication = ImplementToolFragmentDuplication();
+constexpr auto historianToolNames = HistorianToolNames();
+constexpr auto historianToolDescriptions = HistorianToolDescriptions();
+constexpr auto historianToolFragmentDuplication = HistorianToolFragmentDuplication();
 
 consteval auto AllNonEmpty(std::ranges::range auto const& values) -> bool
 {
@@ -163,6 +346,13 @@ consteval auto AllNonEmpty(std::ranges::range auto const& values) -> bool
 consteval auto NoneTrue(std::ranges::range auto const& values) -> bool
 {
     return std::ranges::all_of(values, [](bool const value) { return !value; });
+}
+
+// Whether a mirror names exactly the expected values, in the same order and with the same count, so a parameter
+// that is added, removed, renamed or reordered anywhere fails instead of quietly widening what the test accepts.
+consteval auto MatchesExactly(std::ranges::range auto const& values, std::ranges::range auto const& expected) -> bool
+{
+    return std::ranges::equal(values, expected);
 }
 
 json NoOpArguments(json const&, ToolsRuntimeContext const&, std::string_view const)
@@ -227,12 +417,15 @@ int main()
         static_assert(AllNonEmpty(researchToolDescriptions), "every research tool must have a description");
         static_assert(AllNonEmpty(implementToolNames), "every implement tool must have a name");
         static_assert(AllNonEmpty(implementToolDescriptions), "every implement tool must have a description");
+        static_assert(AllNonEmpty(historianToolNames), "every historian tool must have a name");
+        static_assert(AllNonEmpty(historianToolDescriptions), "every historian tool must have a description");
     }
 
     std::println("no tool repeats its prompt fragment in its own description");
     {
         static_assert(NoneTrue(mainToolFragmentDuplication), "a tool's prompt fragment must not repeat text from its own description");
         static_assert(NoneTrue(researchToolFragmentDuplication), "a tool's prompt fragment must not repeat text from its own description");
+        static_assert(NoneTrue(historianToolFragmentDuplication), "a tool's prompt fragment must not repeat text from its own description");
         static_assert(NoneTrue(implementToolFragmentDuplication), "a tool's prompt fragment must not repeat text from its own description");
     }
 
@@ -254,6 +447,41 @@ int main()
 
         ExpectEqual(twoFragments, std::string{ "\nA\n\nB\n" }, "two prompt fragments must be emitted as two paragraphs");
         ExpectEqual(oneFragment, std::string{ "\nA\n" }, "one prompt fragment must be emitted as one paragraph");
+    }
+
+    std::println("the subagent tools declare the parameter surface their prompts promise");
+    {
+        static_assert(researchToolName == "research", "the research tool must be called 'research'");
+        static_assert(historianToolName == "historian", "the historian tool must be called 'historian'");
+
+        static_assert(std::size(researchRequiredParameterNames) == 1, "research must declare exactly one required parameter");
+        static_assert(std::size(historianRequiredParameterNames) == 1, "historian must declare exactly one required parameter");
+        static_assert(MatchesExactly(researchRequiredParameterNames, std::array{ std::string_view{ "prompt" } }),
+                      "research must require exactly 'prompt'");
+        static_assert(MatchesExactly(historianRequiredParameterNames, std::array{ std::string_view{ "prompt" } }),
+                      "historian must require exactly 'prompt'");
+
+        static_assert(std::size(researchOptionalParameterNames) == 3, "research must declare exactly three optional parameters");
+        static_assert(std::size(historianOptionalParameterNames) == 3, "historian must declare exactly three optional parameters");
+        static_assert(MatchesExactly(researchOptionalParameterNames,
+                                     std::array{ std::string_view{ "sessionId" }, std::string_view{ "turns" }, std::string_view{ "release" } }),
+                      "research must offer 'sessionId', 'turns' and 'release', in that order");
+        static_assert(MatchesExactly(historianOptionalParameterNames,
+                                     std::array{ std::string_view{ "sessionId" }, std::string_view{ "turns" }, std::string_view{ "release" } }),
+                      "historian must offer 'sessionId', 'turns' and 'release', in that order");
+
+        // One session may never be granted more than 60 turns over its lifetime, so the declared bounds of `turns`
+        // are the lifetime cap the runtime enforces and the floor of one turn a call needs to make progress.
+        static_assert(MatchesExactly(researchTurnsBounds, std::array<std::int64_t, 2>{ 1, 60 }), "`turns` must be bounded to 1-60");
+        static_assert(MatchesExactly(historianTurnsBounds, std::array<std::int64_t, 2>{ 1, 60 }), "`turns` must be bounded to 1-60");
+
+        static_assert(researchTurnsDocumentedDefault == static_cast<std::int64_t>(SubagentMaxTurns),
+                      "the `turns` default research documents must be the budget the runtime grants");
+        static_assert(historianTurnsDocumentedDefault == static_cast<std::int64_t>(SubagentMaxTurns),
+                      "the `turns` default historian documents must be the budget the runtime grants");
+
+        static_assert(AllNonEmpty(std::array{ researchPromptFragment, historianPromptFragment }),
+                      "each subagent tool must carry a prompt fragment");
     }
 
     return 0;

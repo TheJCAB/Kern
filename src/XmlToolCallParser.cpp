@@ -30,12 +30,16 @@ std::optional<ToolCall> XmlToolCallParser::Parse()
     std::println("<tool_call> found!");
 
     SkipWhitespace();
+    if (m_pos < m_input.size() && m_input[m_pos] == '{')
+    {
+        return ParseJsonBody();
+    }
 
     ToolCall result;
     if (!ConsumeFunction(result.name))
     {
         std::println("Failed to consume function at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
-        return std::nullopt;
+        return MalformedCall();
     }
 
     SkipWhitespace();
@@ -50,7 +54,7 @@ std::optional<ToolCall> XmlToolCallParser::Parse()
             if (!ConsumeParameter(name))
             {
                 std::println("Failed to consume parameter at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
-                return std::nullopt;
+                return MalformedCall();
             }
 
             SkipWhitespace();
@@ -59,7 +63,7 @@ std::optional<ToolCall> XmlToolCallParser::Parse()
             if (!ConsumeParameterValue(value))
             {
                 std::println("Failed to consume parameter value at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
-                return std::nullopt;
+                return MalformedCall();
             }
 
             result.arguments[std::move(name)] = std::move(value);
@@ -72,18 +76,77 @@ std::optional<ToolCall> XmlToolCallParser::Parse()
 
         std::println("Failed to consume function end tag at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
 
-        return std::nullopt;
+        return MalformedCall();
     }
 
     SkipWhitespace();
     if (!Consume("</tool_call>"))
     {
         std::println("Failed to consume tool_call end tag at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
-        return std::nullopt;
+        return MalformedCall();
     }
 
     return result;
 }
+std::optional<ToolCall> XmlToolCallParser::ParseJsonBody()
+{
+    auto const end = m_input.find("</tool_call>", m_pos);
+    if (end == std::string_view::npos)
+    {
+        std::println("Failed to find the tool_call end tag at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
+        return MalformedCall();
+    }
+
+    std::string_view const body = m_input.substr(m_pos, end - m_pos);
+
+    json const parsed = json::parse(body.begin(), body.end(), nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object())
+    {
+        std::println("Failed to parse the tool call body at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
+        return MalformedCall();
+    }
+
+    auto const nameIt = parsed.find("name");
+    if (nameIt == parsed.end() || !nameIt->is_string() || nameIt->get<std::string>().empty())
+    {
+        std::println("Failed to read the tool call name at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
+        return MalformedCall();
+    }
+
+    // The arguments are either the object the endpoint describes or, like an OpenAI-style call, that
+    // object already serialised as text, and a call that carries none simply has an empty object.
+    auto const argumentsIt = parsed.find("arguments");
+    json const arguments =
+        argumentsIt == parsed.end()  ? json::object() :
+        argumentsIt->is_object()     ? *argumentsIt :
+        argumentsIt->is_string()     ? json::parse(argumentsIt->get_ref<std::string const&>(), nullptr, false) :
+                                       json::object();
+
+    ToolCall result;
+    result.name      = nameIt->get<std::string>();
+    result.arguments = arguments.is_discarded() || !arguments.is_object() ? json::object() : arguments;
+
+    m_pos = end;
+    if (!Consume("</tool_call>"))
+    {
+        std::println("Failed to consume tool_call end tag at {}", m_input.substr(m_pos, std::min<size_t>(20, m_input.size() - m_pos)));
+        return MalformedCall();
+    }
+
+    return result;
+}
+
+ToolCall XmlToolCallParser::MalformedCall()
+{
+    std::string_view const endTag = "</tool_call>";
+    auto const             end    = m_input.find(endTag, m_pos);
+    m_pos = end == std::string_view::npos ? m_input.size() : end + endTag.size();
+
+    ToolCall result;
+    result.arguments = json::object();
+    return result;
+}
+
 
 bool XmlToolCallParser::Consume(std::string_view expected)
 {

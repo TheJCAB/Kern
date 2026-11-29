@@ -23,14 +23,14 @@ On Windows with VS 2026:
 
 ```cmd
 cmake --preset MSVC-Release
-cmake --build --preset MSVC-Release
+cmake --build build/Release
 ```
 
 On WSL Linux with clang and Ninja installed:
 
 ```bash
 cmake --preset Clang-Release
-cmake --build --preset Clang-Release
+cmake --build build/Release
 ```
 
 ## Run

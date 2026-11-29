@@ -112,7 +112,7 @@ int main()
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","arguments":"x"}})", workspace); }), "non-array arguments must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","arguments":["a",1]}})", workspace); }), "non-string arguments must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","workingDirectory":".."}})", workspace); }), "a working directory outside the workspace must be rejected");
-    Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","workingDirectory":"does-not-exist"}})", workspace); }), "a missing working directory must be rejected");
+    Expect(!Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","workingDirectory":"does-not-exist"}})", workspace); }), "a working directory that does not exist yet must be accepted, since an earlier command may create it");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","timeoutSeconds":0}})", workspace); }), "a zero timeout must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","timeoutSeconds":1.5}})", workspace); }), "a fractional timeout must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"command":"cmake","timeoutSeconds":3601}})", workspace); }), "a timeout above the maximum must be rejected");
@@ -283,6 +283,21 @@ int main()
         ExpectEqual(succeeded.at("commandCount").get<std::size_t>(), 1u, "a successful build must still report how many commands were selected");
         Expect(succeeded.contains("workingDirectory"), "the build result must report the working directory when the command declared one");
         ExpectEqual(std::filesystem::path(succeeded.at("workingDirectory").get<std::string>()).lexically_normal().string(), std::filesystem::absolute(buildDirectory).lexically_normal().string(), "the reported working directory must be the declared one");
+
+        // A working directory only has to exist when its command runs.
+        context.buildCommands = BuildCommands{{
+            .executable               = shell,
+            .arguments                = { flag, "exit 0" },
+            .workingDirectory         = std::filesystem::absolute(workspace / "build-tool-missing").lexically_normal(),
+            .declaredWorkingDirectory = true,
+        }};
+
+        json const missing = BuildTool(json::object(), context, "");
+
+        ExpectEqual(missing.at("ok").get<bool>(), false, "a command whose working directory is missing must not report a successful build");
+        ExpectEqual(missing.at("status").get<std::string>(), std::string("error"), "a missing working directory must report the error status");
+        ExpectEqual(missing.at("errorCode").get<std::string>(), std::string("exception"), "a missing working directory must report the exception error code");
+        Expect(missing.at("summary").get<std::string>().find("is not a directory") != std::string::npos, "the failure must name the missing working directory");
 
         fs::remove_all(buildDirectory);
     }

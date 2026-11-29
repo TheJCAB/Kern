@@ -115,12 +115,6 @@ DeclaredBuildCommand ParseBuildCommand(json const& object, std::filesystem::path
             throw std::runtime_error("'workingDirectory' must be inside the workspace");
         }
 
-        std::error_code error;
-        if (!std::filesystem::is_directory(declared.command.workingDirectory, error))
-        {
-            throw std::runtime_error(std::format("'workingDirectory' is not a directory: {}", declared.command.workingDirectory.string()));
-        }
-
         declared.command.declaredWorkingDirectory = true;
     }
     else

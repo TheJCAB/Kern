@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <filesystem>
 #include <format>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace
 {
@@ -118,6 +121,12 @@ inline json BuildTool(json const& /*arguments*/, ToolsRuntimeContext const& cont
             }
 
             reportedCommand = index;
+
+            std::error_code error;
+            if (!std::filesystem::is_directory(command.workingDirectory, error))
+            {
+                throw std::runtime_error(std::format("'workingDirectory' is not a directory: {}", command.workingDirectory.string()));
+            }
 
             ProcessResult const result = RunProcess(command.executable, command.arguments, command.workingDirectory, command.timeout);
 

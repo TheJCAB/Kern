@@ -367,7 +367,8 @@ std::string CallTool(std::string_view const name, json const& arguments, ToolsRu
     auto const it = std::ranges::find_if(tools, [&](auto& toolDef){ return toolDef.name == name; });
     if (it == tools.end())
     {
-        return R"({"error":"unknown tool"})";
+        std::string const message = name.empty() ? "the tool call named no tool" : std::format("unknown tool '{}'", name);
+        return json{ { "error", message } }.dump();
     }
 
     auto& toolDef = *it;

@@ -33,7 +33,7 @@ struct BuildCommand
 {
     std::string              executable;
     std::vector<std::string> arguments;
-    std::filesystem::path    workingDirectory;
+    std::filesystem::path    workingDirectory; // May be nonexistent, created by a prior command.
     // True when the declaration named a working directory, so that a build result may report it.
     bool                     declaredWorkingDirectory = false;
     std::chrono::seconds     timeout{ DefaultBuildTimeout };
@@ -47,10 +47,9 @@ using BuildCommands = std::vector<BuildCommand>;
 // 'commands' array. Each command object may narrow itself to some platforms with an
 // optional 'platforms' array whose entries are exactly "Windows", "Linux", "macOS" or
 // "all"; omitting the key means every platform. Only the commands selected for
-// `hostPlatform` are returned, in declaration order.
-// Throws std::runtime_error when the declaration exists but is not valid, including when
-// the selection leaves no command at all for `hostPlatform`, since an empty build would
-// make the build tool silently do nothing.
+// `hostPlatform` are returned, in declaration order, and a selection that leaves none
+// yields std::nullopt as well.
+// Throws std::runtime_error when the declaration exists but is not valid.
 std::optional<BuildCommands> LoadBuildConfiguration(std::filesystem::path const& workspaceRoot, std::string_view hostPlatform = CurrentPlatform());
 
 // Throws std::runtime_error when `jsonText` is not a valid build declaration. A declaration

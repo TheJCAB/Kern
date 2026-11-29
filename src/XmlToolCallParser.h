@@ -24,6 +24,12 @@ private:
     bool ConsumeParameterValue(std::string& out);
 
     std::optional<std::string> ReadTag();
+    // Reads a body of the form {"name": "...", "arguments": {...}} up to the closing tool_call tag,
+    // which is the shape some models emit between the tags instead of the XML parameter form.
+    std::optional<ToolCall> ParseJsonBody();
+    // Returns a nameless placeholder call for a block that could not be understood, and advances past it so
+    // that a bad block never stops the ones after it from being read.
+    ToolCall MalformedCall();
 
     void SkipWhitespace();
 

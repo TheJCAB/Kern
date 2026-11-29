@@ -9,6 +9,8 @@
 #include "TokenLimitRecovery.h"
 #include "ToolUtilities.h"
 #include "TurnLimitRecovery.h"
+#include "TurnLimitRecovery.h"
+#include "XmlToolCallParser.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -179,6 +181,8 @@ void TestNormaliseResponseTable()
 </function>
 </tool_call>)";
 
+    std::string_view const jsonCall = R"(<tool_call>{"name": "read_file_chunk", "arguments": {"path": "src/x.cpp"}}</tool_call>)";
+
     std::vector<Row> const rows{
         Row{
             .name           = "a plain stop answer carries no calls",
@@ -190,6 +194,13 @@ void TestNormaliseResponseTable()
         Row{
             .name = "an XML call in stop content is merged as a call",
             .input = ModelResponse{ .reason = ResponseFinishReason::stop, .content = std::string(xmlCall) },
+            .expectedNames  = { "read_file_chunk" },
+            .expectedReason = ResponseFinishReason::tool_calls,
+            .expectedProseResult = false,
+        },
+        Row{
+            .name = "a JSON-bodied tool call in stop content is merged as a call",
+            .input = ModelResponse{ .reason = ResponseFinishReason::stop, .content = std::string(jsonCall) },
             .expectedNames  = { "read_file_chunk" },
             .expectedReason = ResponseFinishReason::tool_calls,
             .expectedProseResult = false,
@@ -254,6 +265,41 @@ void TestNormaliseResponseTable()
         Expect(normalised.proseToolResult.empty() != row.expectedProseResult, std::format("{}: the prose tool result", row.name));
     }
 }
+void TestXmlToolCallParsesJsonBodies()
+{
+    std::println("Test a JSON-bodied tool call is parsed out of the answer");
+
+    std::vector<ToolCall> const objectArguments = ParseToolCallsXml(R"(<tool_call>{"name": "note", "arguments": {"text": "remember"}}</tool_call>)");
+    ExpectEqual(objectArguments.size(), std::size_t{ 1 }, "a JSON-bodied tool call must produce one call");
+    ExpectEqual(objectArguments.front().name, std::string("note"), "a JSON-bodied tool call must carry its name");
+    ExpectEqual(objectArguments.front().arguments.at("text").get<std::string>(), std::string("remember"), "a JSON-bodied tool call must carry its arguments");
+
+    std::vector<ToolCall> const stringArguments = ParseToolCallsXml(R"(<tool_call>{"name": "note", "arguments": "{\"text\": \"remember\"}"}</tool_call>)");
+    ExpectEqual(stringArguments.size(), std::size_t{ 1 }, "arguments serialised as JSON text must be accepted");
+    ExpectEqual(stringArguments.front().arguments.at("text").get<std::string>(), std::string("remember"), "arguments serialised as JSON text must be parsed");
+
+    std::vector<ToolCall> const noArguments = ParseToolCallsXml(R"(<tool_call>{"name": "note"}</tool_call>)");
+    ExpectEqual(noArguments.size(), std::size_t{ 1 }, "a JSON-bodied tool call without arguments must still be one call");
+    Expect(noArguments.front().arguments.is_object() && noArguments.front().arguments.empty(), "a JSON-bodied tool call without arguments must carry an empty object");
+
+    std::vector<ToolCall> const unnamed = ParseToolCallsXml(R"(<tool_call>{"arguments": {}}</tool_call>)");
+    ExpectEqual(unnamed.size(), std::size_t{ 1 }, "a JSON body without a name must still become one call");
+    Expect(unnamed.front().name.empty(), "a JSON body without a name must become a call without a name");
+
+    std::vector<ToolCall> const mixed = ParseToolCallsXml(R"(<tool_call>{not json}</tool_call><tool_call>{"name": "note", "arguments": {"text": "remember"}}</tool_call>)");
+    ExpectEqual(mixed.size(), std::size_t{ 2 }, "a malformed block must not stop the block after it from being read");
+    Expect(mixed.front().name.empty(), "a malformed block must become a call without a name");
+    ExpectEqual(mixed.back().name, std::string("note"), "the well-formed block after a malformed one must still be a call");
+
+    std::vector<ToolCall> const unterminated = ParseToolCallsXml(R"(<tool_call>{"name": "note", "arguments": {}})");
+    ExpectEqual(unterminated.size(), std::size_t{ 1 }, "a block with no closing tag must still become one call");
+    Expect(unterminated.front().name.empty(), "a block with no closing tag must become a call without a name");
+
+    std::vector<ToolCall> const xmlParameters = ParseToolCallsXml(R"(<tool_call><function=read_file_chunk><parameter=path>src/x.cpp</parameter></function></tool_call>)");
+    ExpectEqual(xmlParameters.size(), std::size_t{ 1 }, "the XML parameter form must still produce one call");
+    ExpectEqual(xmlParameters.front().name, std::string("read_file_chunk"), "the XML parameter form must still carry its name");
+    ExpectEqual(xmlParameters.front().arguments.at("path").get<std::string>(), std::string("src/x.cpp"), "the XML parameter form must still carry its arguments");
+}
 
 void TestUnknownToolYieldsAnErrorResult()
 {
@@ -294,6 +340,43 @@ void TestUnknownToolYieldsAnErrorResult()
     }
     Expect(found, "the second request carries the unknown-tool error as a tool result");
 }
+void TestMalformedToolCallYieldsAnErrorResult()
+{
+    std::println("Test a malformed tool call becomes an error result and never a failed prompt");
+
+    ScriptedTransport transport;
+    transport.Answer(ModelResponse{
+        .reason  = ResponseFinishReason::stop,
+        .content = std::string(R"(<tool_call>{not json}</tool_call>)"),
+    });
+    transport.Answer(ModelResponse{ .reason = ResponseFinishReason::stop, .content = "done" });
+
+    std::string           transcript;
+    StreamedRequest const streamedRequest = transport.Make();
+    OutputSink const      output          = [&transcript](std::string_view text) { transcript += text; };
+
+    TestSession testSession = MakeTestSession(CreateTempDirectory("kern_session_"), {}, 2);
+
+    Session::PromptResult const result = testSession.session.Prompt("use a tool", {}, streamedRequest, output);
+    Expect(result.ok, "a malformed tool call never fails the prompt");
+    ExpectEqual(transport.sentPayloads.size(), std::size_t{ 2 }, "the answer is still answered with a tool result");
+
+    json const& messages = transport.sentPayloads.at(1).at("messages");
+    bool        found    = false;
+    for (json const& message : messages)
+    {
+        if (message.at("role").get<std::string>() != "tool")
+        {
+            continue;
+        }
+
+        found = true;
+        Expect(message.at("content").get<std::string>().find("named no tool") != std::string::npos, "the tool result explains that the call named no tool");
+    }
+
+    Expect(found, "the second request carries the malformed call as an error tool result");
+}
+
 
 void TestTerminalFinishReasonEndsTheLoop()
 {
@@ -845,7 +928,10 @@ int main()
         TestSingleTurnAppendsUserThenAssistant();
         TestTwoToolCallsNormalise();
         TestNormaliseResponseTable();
+        TestNormaliseResponseTable();
+        TestXmlToolCallParsesJsonBodies();
         TestUnknownToolYieldsAnErrorResult();
+        TestMalformedToolCallYieldsAnErrorResult();
         TestTerminalFinishReasonEndsTheLoop();
         TestSpentBudgetEntersTheWrapUpLoop();
         TestRequestFailureIsRetriedAndTheTurnRecovers();

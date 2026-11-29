@@ -23,7 +23,7 @@ inline constexpr std::int64_t DefaultContextWindowTokens = 128 * 1024;
 
 // Sends one request payload to the service and returns its normalised answer. The caller supplies it so that the
 // session never names a transport: the harness passes the real one and a test passes a canned exchange.
-using StreamedRequest = std::function<ChatTransport::Exchange(Endpoint const&, nlohmann::json const&, LogFile&)>;
+using StreamedRequest = std::function<Exchange(Endpoint const&, nlohmann::json const&, LogFile&)>;
 
 // Where the prose a turn shows its user goes: the terminal in the harness, a buffer in a test.
 using OutputSink = std::function<void(std::string_view)>;

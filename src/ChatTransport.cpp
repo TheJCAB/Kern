@@ -21,25 +21,34 @@
 
 namespace
 {
-    HttpResult PostWithRetry(Endpoint const& endpoint, json const& payload, std::function<void(std::string_view)> const& sseCallback)
+    // Both a rate limit (429) and temporary unavailability (503) are retried up to MaxAttempts attempts, waiting
+    // 5, 10, 20, 40 and 60 s between them (doubling from BaseBackoffSeconds, capped at MaxBackoffSeconds), or as long
+    // as the service's Retry-After asks for within MaxWaitSeconds.
+    constexpr int MaxAttempts        = 6;
+    constexpr int BaseBackoffSeconds = 5;
+    constexpr int MaxBackoffSeconds  = 60;
+    constexpr int MaxWaitSeconds     = 120;
+    constexpr int MaxBodyInMessage   = 1000;
+
+    HttpResult PostWithRetry(Endpoint const& endpoint, json const& payload, std::function<void(std::string_view)> const& sseCallback,
+                             HttpPostFunction const& post, std::function<void(std::chrono::milliseconds)> const& waitBeforeRetry)
     {
         // Rate limits (429) and temporary unavailability (503) are transient; non-2xx bodies carry no SSE events,
         // so repeating the request can't duplicate any output already handed to the callback.
-        constexpr int maxAttempts = 6;
         std::string const body = payload.dump();
         for (int attempt = 1;; ++attempt)
         {
-            HttpResult result = HttpPost(endpoint, "application/json", body, sseCallback);
-            if ((result.status != 429 && result.status != 503) || attempt >= maxAttempts)
+            HttpResult result = post(endpoint, "application/json", body, sseCallback);
+            if ((result.status != 429 && result.status != 503) || attempt >= MaxAttempts)
             {
                 return result;
             }
 
-            int const backoffSeconds = std::min(5 << (attempt - 1), 60); // 5, 10, 20, 40, 60
-            int const waitSeconds = std::clamp(result.retryAfterSeconds, backoffSeconds, 120);
+            int const backoffSeconds = std::min(BaseBackoffSeconds << (attempt - 1), MaxBackoffSeconds); // 5, 10, 20, 40, 60
+            int const waitSeconds = std::clamp(result.retryAfterSeconds, backoffSeconds, MaxWaitSeconds);
             Log(LogLevel::warning, "the service answered HTTP {} (attempt {} of {}); retrying in {} s. Response: {}",
-                result.status, attempt, maxAttempts, waitSeconds, result.body.substr(0, 300));
-            std::this_thread::sleep_for(std::chrono::seconds(waitSeconds));
+                result.status, attempt, MaxAttempts, waitSeconds, result.body.substr(0, 300));
+            waitBeforeRetry(std::chrono::milliseconds{ waitSeconds * 1000LL });
         }
     }
 
@@ -51,9 +60,8 @@ namespace
         }
         if (!result.IsSuccess())
         {
-            constexpr std::size_t maxBodyInMessage = 1000;
-            std::string body = result.body.substr(0, maxBodyInMessage);
-            if (result.body.size() > maxBodyInMessage)
+            std::string body = result.body.substr(0, MaxBodyInMessage);
+            if (result.body.size() > MaxBodyInMessage)
             {
                 body += "...";
             }
@@ -62,38 +70,21 @@ namespace
     }
 }
 
-//ChatTransport::Exchange ChatTransport::SendChatRequest(Endpoint endpoint, json const& payload, LogFile& log)
-//{
-//    Exchange exchange;
-//    ModelResponse modelResponse;
-//
-//    log.Write("request", payload.dump(2));
-//
-//    auto const requestStart = std::chrono::steady_clock::now();
-//    HttpResult const httpResult = PostWithRetry(endpoint, payload, [](auto){});
-//    exchange.duration = std::chrono::steady_clock::now() - requestStart;
-//    if (IsLogEnabled(LogLevel::debug))
-//    {
-//        log.Write("response_raw", httpResult.body, "txt");
-//    }
-//    CheckHttpResult(httpResult);
-//    std::string const& responseBody = httpResult.body;
-//    //std::cout << "Response: " << responseBody << std::endl;
-//
-//    json const response = json::parse(responseBody.begin(), responseBody.end(), nullptr, false);
-//    if (response.contains("usage"))
-//    {
-//        exchange.usage = response.at("usage");
-//    }
-//    log.Write("response", response.dump(2));
-//
-//    exchange.response = ExtractModelContent(response);
-//    Log(LogLevel::debug, "finish_reason: {}, content: {} chars, tool calls: {}",
-//        to_string(exchange.response.reason), exchange.response.content.size(), exchange.response.toolCalls.size());
-//    return exchange;
-//}
+void PrintStreamedText(std::string_view text)
+{
+    std::print("{}", text);
+    std::cout.flush();
+}
 
-ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint, json const& payload, LogFile& log)
+void WaitBeforeRetry(std::chrono::milliseconds delay)
+{
+    std::this_thread::sleep_for(delay);
+}
+
+Exchange SendStreamedChatRequest(Endpoint endpoint, json const& payload, LogFile& log,
+                                 std::function<void(std::string_view)> const& output,
+                                 std::function<void(std::chrono::milliseconds)> const& waitBeforeRetry,
+                                 HttpPostFunction const& post)
 {
     Exchange exchange;
     ModelResponse modelResponse;
@@ -109,7 +100,6 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
     auto sseCallback =
         [&](std::string_view event)
         {
-            //std::println("Response SSE Event: {}\n", event);
             json jsonEvent = json::parse(event.begin(), event.end(), nullptr, false);
             if (jsonEvent.is_discarded())
             {
@@ -126,11 +116,11 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
                 {
                     if (modelResponse.reasoning.empty())
                     {
-                        std::print("\n\n\n-----------------------------\nreasoning>\n\n  | ");
+                        output("\n\n\n-----------------------------\nreasoning>\n\n  | ");
                     }
                     auto reasoning = modelResponseDelta.reasoning;
                     ReplaceNewlinesIn(reasoning, "\n  | ");
-                    std::print("{}", reasoning);
+                    output(reasoning);
                 }
                 modelResponse.reasoning += modelResponseDelta.reasoning;
             }
@@ -138,9 +128,9 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
             {
                 if (modelResponse.content.empty())
                 {
-                    std::println("\n\n\n-----------------------------\nassistant>\n");
+                    output("\n\n\n-----------------------------\nassistant>\n\n");
                 }
-                std::print("{}", modelResponseDelta.content);
+                output(modelResponseDelta.content);
                 modelResponse.content += modelResponseDelta.content;
             }
             if (modelResponseDelta.reason != ResponseFinishReason::notFinished)
@@ -154,11 +144,10 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
                 toolCall.name      += toolCallDelta.name;
                 toolCall.arguments += toolCallDelta.arguments;
             }
-            std::cout.flush();
         };
 
     auto const requestStart = std::chrono::steady_clock::now();
-    HttpResult const httpResult = PostWithRetry(endpoint, payload, sseCallback);
+    HttpResult const httpResult = PostWithRetry(endpoint, payload, sseCallback, post, waitBeforeRetry);
     exchange.duration = std::chrono::steady_clock::now() - requestStart;
     if (IsLogEnabled(LogLevel::debug))
     {
@@ -166,7 +155,7 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
     }
     CheckHttpResult(httpResult);
 
-    std::println();
+    output("\n");
 
     exchange.usage = std::move(accumulatedUsage);
 
@@ -183,7 +172,7 @@ ChatTransport::Exchange ChatTransport::SendStreamedChatRequest(Endpoint endpoint
 
     for (auto&& [index, call] : toolCalls)
     {
-        std::println("Assembled tool call: {}({})", call.name, call.arguments);
+        output(std::format("Assembled tool call: {}({})\n", call.name, call.arguments));
         modelResponse.toolCalls.push_back(
             ToolCall{
                 .id        = call.id,

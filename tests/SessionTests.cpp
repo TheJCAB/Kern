@@ -82,7 +82,7 @@ struct ScriptedTransport
 
     StreamedRequest Make()
     {
-        return [this](Endpoint const&, json const& payload, LogFile&) -> ChatTransport::Exchange
+        return [this](Endpoint const&, json const& payload, LogFile&) -> Exchange
         {
             sentPayloads.push_back(payload);
             Expect(next < steps.size(), "the scripted transport ran out of responses");
@@ -91,7 +91,7 @@ struct ScriptedTransport
             {
                 throw std::runtime_error(step.failure.empty() ? "a scripted step carries either an answer or a failure" : step.failure);
             }
-            return ChatTransport::Exchange{
+            return Exchange{
                 .response = std::move(*step.answer),
                 .usage    = std::move(step.usage),
                 .duration = {},

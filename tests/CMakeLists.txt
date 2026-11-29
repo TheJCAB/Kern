@@ -268,3 +268,21 @@ target_include_directories(session_tests PRIVATE ../src)
 target_link_libraries(session_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
 
 add_test(NAME session_tests COMMAND session_tests)
+
+add_executable(chat_transport_tests
+    ChatTransportTests.cpp
+    ../src/ChatTransport.cpp
+    ../src/ModelResponse.cpp
+    ../src/ToolUtilities.cpp
+    ../src/Logging.cpp
+    ../src/LogFile.cpp
+    ../src/RuntimePaths.cpp
+    ../src/Credentials.cpp
+    ../src/FileUtilities.cpp
+    ../src/StringUtilities.cpp
+)
+
+target_include_directories(chat_transport_tests PRIVATE ../src)
+target_link_libraries(chat_transport_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
+
+add_test(NAME chat_transport_tests COMMAND chat_transport_tests)

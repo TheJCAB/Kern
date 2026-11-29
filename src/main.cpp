@@ -92,9 +92,9 @@ struct SessionSettings
 
 // The transport every session of this process streams through: the one place that names the real one, so that no
 // session does and a test can supply a canned exchange instead.
-ChatTransport::Exchange SendStreamedRequest(Endpoint const& endpoint, json const& payload, LogFile& log)
+Exchange SendStreamedRequest(Endpoint const& endpoint, json const& payload, LogFile& log)
 {
-    return ChatTransport::SendStreamedChatRequest(endpoint, payload, log);
+    return SendStreamedChatRequest(endpoint, payload, log);
 }
 
 // Where the prose a session shows its user goes: the terminal the harness was started from.

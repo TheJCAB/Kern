@@ -172,7 +172,7 @@ struct Session::Pimpl
         enum class Outcome { answered, failed };
         Outcome                           outcome = Outcome::failed;
         SessionDetail::NormalisedResponse response{};
-        ChatTransport::Exchange           exchange{};
+        Exchange                          exchange{};
         std::string                       error;
         std::unique_ptr<TurnRecord>       turnRecord;
         [[nodiscard]] bool Failed() const { return outcome == Outcome::failed; }
@@ -273,7 +273,7 @@ struct Session::Pimpl
             // resumes of one subagent session in the same turn.
             m_toolContext.turnEpoch = m_currentTurn;
 
-            ChatTransport::Exchange           exchange;
+            Exchange                          exchange;
             SessionDetail::NormalisedResponse normalised;
             try
             {
@@ -314,7 +314,7 @@ struct Session::Pimpl
     }
 
     // Records everything the exchange carries: the answer as the service sent it, what it cost and why it stopped.
-    void RecordExchange(ChatTransport::Exchange const& exchange, TurnRecord& turnRecord)
+    void RecordExchange(Exchange const& exchange, TurnRecord& turnRecord)
     {
         json assembledResponse{
             { "reason"   , to_string(exchange.response.reason) },

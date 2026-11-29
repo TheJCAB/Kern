@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -52,24 +53,40 @@ struct UnsupportedGlobPatternError : GlobPatternError
     using GlobPatternError::GlobPatternError;
 };
 
-// The pattern is malformed (root name, or a ".." segment).
+// The pattern is malformed (a root name where a relative pattern is required, or a starting directory that cannot be searched).
 struct InvalidGlobPatternError : GlobPatternError
 {
     using GlobPatternError::GlobPatternError;
 };
 
+// One directory the walk is about to enter, with what a caller's guardrail needs to rule on it.
+struct GlobCandidate
+{
+    std::filesystem::path path;      // As the walk reached it, relative to GlobMatches::rootDir.
+    std::filesystem::path resolved;  // The same directory with every symlink followed.
+    bool                  specified = false;  // True when the pattern named this entry literally rather than a wildcard matching it.
+};
+
 struct GlobOptions
 {
-    std::vector<std::string> ignoredDirectories {};  // Bare directory names, applied to entries below rootDir, never to rootDir itself.
-    std::size_t              maxResults = 0;         // 0 means unlimited.
+    std::vector<std::string>                  ignoredDirectories {};  // Bare directory names, applied to entries below rootDir that the pattern did not name literally, never to rootDir itself.
+    std::size_t                               maxResults = 0;         // 0 means unlimited.
+    std::function<bool(GlobCandidate const&)> descend     {};         // Consulted before entering a directory. Empty means enter every one.
+    std::function<bool(GlobCandidate const&)> acceptMatch {};         // Consulted before reporting a match. Empty means report every one.
 };
 
 struct GlobMatches
 {
-    std::vector<GlobResult>            matches            {};  // Capped to GlobOptions::maxResults.
-    std::size_t                        totalMatches       = 0;  // Number of distinct matches before capping.
-    std::vector<std::string>           ignoredDirectories {};  // The set that was actually applied, deduplicated, in first-seen order.
+    std::filesystem::path              rootDir            {};         // The directory every match name is relative to, so rootDir / name always names the match.
+    std::vector<GlobResult>            matches            {};         // Capped to GlobOptions::maxResults.
+    std::size_t                        totalMatches       = 0;        // Number of distinct matches before capping.
+    std::vector<std::string>           ignoredDirectories {};         // The set that was actually applied, deduplicated, in first-seen order.
     std::map<std::string, std::size_t> countsByTopLevelDirectory {};  // Every match before capping, keyed by its first path segment below rootDir ("." for entries directly in rootDir).
 };
 
 GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view pattern, GlobOptions const& options = {});
+
+// The same walk as Glob with every guardrail left to the caller: no root-name rejection, no confinement to
+// rootDir, and no ignore set beyond what the options' predicates enforce. A pattern that carries a root name
+// (a Windows drive) names the directory to search instead of being refused.
+GlobMatches RawGlob(std::filesystem::path const& rootDir, std::string_view pattern, GlobOptions const& options = {});

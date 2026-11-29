@@ -79,6 +79,13 @@ int main() try
             return Glob(tempDir, pattern, options);
         };
 
+    auto utf8Of =
+        [](std::filesystem::path const& path)
+        {
+            std::u8string const utf8 = path.generic_u8string();
+            return std::string{ reinterpret_cast<char const*>(utf8.data()), utf8.size() };
+        };
+
     {
         GlobMatches const txtMatches = runGlob("*.txt");
         std::vector<std::filesystem::path> const expected{
@@ -244,6 +251,8 @@ int main() try
 
     // Symlinks are never followed by a "**" search, so a link cannot make a glob walk out of the tree.
     // This uses its own temp directories so the shared tempDir fixture stays untouched.
+    // A wildcard-discovered symlinked directory merely goes unreported, but one the pattern names literally is
+    // refused by the guardrail and therefore throws, which is asserted below.
     {
         std::filesystem::path const linkRoot    = CreateTempDirectory("kern_fileutils_link_");
         std::filesystem::path const linkOutside = CreateTempDirectory("kern_fileutils_link_outside_");
@@ -253,7 +262,9 @@ int main() try
         RawWriteTextFile(linkOutside / "escaped.txt");
 
         std::error_code dirLinkError;
-        std::filesystem::create_symlink(linkOutside, linkRoot / "dir_link", dirLinkError);
+        // A directory symlink must be created as one: create_symlink() would make a file-typed link on Windows even
+        // when the target is a directory, and then no guardrail ever sees a directory to rule on.
+        std::filesystem::create_directory_symlink(linkOutside, linkRoot / "dir_link", dirLinkError);
         std::error_code fileLinkError;
         std::filesystem::create_symlink(linkOutside / "escaped.txt", linkRoot / "escaped.txt", fileLinkError);
 
@@ -270,7 +281,16 @@ int main() try
             };
             ExpectEqual(namesOf(Glob(linkRoot, "**/*.txt")), expected, "a '**' search should report a symlinked file as a match but never descend into a symlinked directory");
 
-            Expect(namesOf(Glob(linkRoot, "dir_link/*.txt")).empty(), "descent should stop at a symlinked directory even when the pattern names it explicitly");
+            bool namedLinkThrew = false;
+            try
+            {
+                Glob(linkRoot, "dir_link/*.txt");
+            }
+            catch (InvalidGlobPatternError const&)
+            {
+                namedLinkThrew = true;
+            }
+            Expect(namedLinkThrew, "a pattern that names a symlinked directory whose target is outside rootDir should throw InvalidGlobPatternError rather than report nothing");
         }
 
         std::filesystem::remove_all(linkRoot);
@@ -316,6 +336,142 @@ int main() try
             threw = true;
         }
         Expect(threw, "a pattern with a '..' segment should throw InvalidGlobPatternError");
+    }
+
+    // A relative pattern keeps the caller's rootDir, so a '..' component is an ordinary directory name that the
+    // walk reaches by path arithmetic. This is the directory the guardrails in Glob are written for: RawGlob
+    // searches it, Glob refuses it.
+    {
+        std::filesystem::path const parent = CreateTempDirectory("kern_fileutils_parent_");
+        RawWriteTextFile(parent / "up.txt");
+        RawWriteTextFile(parent / "inner" / "down.txt");
+
+        ExpectEqual(namesOf(Glob(parent / "inner", "*.txt")), std::vector<std::filesystem::path>{ "down.txt" }, "a plain pattern should search only the directory it is given");
+
+        GlobMatches const up = RawGlob(parent / "inner", "../*.txt");
+        ExpectEqual(up.totalMatches, std::size_t{ 1 }, "RawGlob should find exactly the one txt file one level up");
+
+        // The name keeps the step the pattern took, relative to the reported rootDir, so rootDir / name still
+        // resolves and countsByTopLevelDirectory keeps counting by first segment.
+        ExpectEqual(namesOf(up), std::vector<std::filesystem::path>{ "../up.txt" }, "a match reached by stepping up should keep that step in its name");
+
+        std::vector<std::filesystem::path> resolvedNames;
+        for (GlobResult const& match : up.matches)
+        {
+            std::filesystem::path const resolved = std::filesystem::weakly_canonical(up.rootDir / match.name);
+            Expect(std::filesystem::is_regular_file(resolved), "rootDir / name should resolve to the matched file even when the pattern stepped up a level");
+            resolvedNames.push_back(resolved.filename());
+        }
+        ExpectEqual(resolvedNames, std::vector<std::filesystem::path>{ "up.txt" }, "RawGlob should treat a '..' component as an ordinary directory name and find the file above the directory it was given");
+        ExpectEqual(std::filesystem::weakly_canonical(up.rootDir), std::filesystem::weakly_canonical(parent / "inner"), "the reported rootDir should be the directory the names are relative to, which for a relative pattern is the directory the caller passed");
+
+        bool threw = false;
+        try
+        {
+            Glob(parent / "inner", "../*.txt");
+        }
+        catch (InvalidGlobPatternError const&)
+        {
+            threw = true;
+        }
+        Expect(threw, "Glob should refuse a pattern whose named directory resolves outside rootDir");
+
+        std::filesystem::remove_all(parent);
+    }
+
+    // This is the branch the reported bug lived in: a person typing /prompt-files X:\TEMP\Issue-1-*.md was told
+    // "parameter 'pattern' must be relative to root_dir". The pattern carries a root name, which only an absolute
+    // Windows path has, so the assertions that depend on it are guarded below.
+    {
+        std::filesystem::path const absoluteDir    = CreateTempDirectory("kern_fileutils_absolute_");
+        std::filesystem::path const unrelatedRoot  = CreateTempDirectory("kern_fileutils_unrelated_");
+        RawWriteTextFile(absoluteDir / "issue-1.md");
+        RawWriteTextFile(absoluteDir / "issue-2.md");
+        RawWriteTextFile(unrelatedRoot / "other.md");
+
+        std::string const absolutePattern = utf8Of(absoluteDir / "*.md");
+
+        bool const hasRootName = std::filesystem::path{ absolutePattern }.has_root_name();
+        if (!hasRootName)
+        {
+            std::cout << "An absolute path carries no root name on this platform, so the drive-name branch of the absolute-pattern test was skipped and only the plain path arithmetic above was exercised." << std::endl;
+        }
+        else
+        {
+            GlobMatches const absoluteMatches = RawGlob(unrelatedRoot, absolutePattern);
+            std::vector<std::filesystem::path> const expected{ "issue-1.md", "issue-2.md" };
+            ExpectEqual(namesOf(absoluteMatches), expected, "an absolute pattern should be searched from its own directory and ignore the rootDir argument");
+            ExpectEqual(std::filesystem::weakly_canonical(absoluteMatches.rootDir), std::filesystem::weakly_canonical(absoluteDir), "a rooted pattern should report the directory it narrowed down to as rootDir");
+            for (GlobResult const& match : absoluteMatches.matches)
+            {
+                Expect(std::filesystem::is_regular_file(absoluteMatches.rootDir / match.name), "rootDir / name should resolve to the matched file for an absolute pattern too");
+            }
+
+            bool threw = false;
+            try
+            {
+                Glob(unrelatedRoot, absolutePattern);
+            }
+            catch (InvalidGlobPatternError const&)
+            {
+                threw = true;
+            }
+            Expect(threw, "Glob should keep refusing a pattern with a root name");
+        }
+
+        std::filesystem::remove_all(absoluteDir);
+        std::filesystem::remove_all(unrelatedRoot);
+    }
+
+    // The specified flag: a directory the pattern names literally is searched even when it is ignored, while the
+    // same directory discovered by a wildcard is not entered.
+    {
+        std::filesystem::path const ignoreDir = CreateTempDirectory("kern_fileutils_specified_");
+        RawWriteTextFile(ignoreDir / "top.md");
+        RawWriteTextFile(ignoreDir / "build" / "generated.md");
+
+        GlobMatches const wildcard = Glob(ignoreDir, "**/*.md", { .ignoredDirectories = { "build" } });
+        ExpectEqual(namesOf(wildcard), std::vector<std::filesystem::path>{ "top.md" }, "a wildcard-discovered ignored directory should still be skipped");
+
+        GlobMatches const specified = Glob(ignoreDir, "build/*.md", { .ignoredDirectories = { "build" } });
+        ExpectEqual(namesOf(specified), std::vector<std::filesystem::path>{ "build/generated.md" }, "a directory the pattern names literally should be searched even when it is in the ignore set");
+
+        std::filesystem::remove_all(ignoreDir);
+    }
+
+    // The acceptMatch predicate is the walk's match-side guardrail; RawGlob applies it exactly as given.
+    {
+        std::filesystem::path const acceptDir = CreateTempDirectory("kern_fileutils_accept_");
+        RawWriteTextFile(acceptDir / "keep.md");
+        RawWriteTextFile(acceptDir / "drop.md");
+
+        ExpectEqual(namesOf(RawGlob(acceptDir, "*.md")), std::vector<std::filesystem::path>{ "drop.md", "keep.md" }, "with no acceptMatch predicate RawGlob should report every match");
+
+        GlobOptions withoutDrop;
+        withoutDrop.acceptMatch = [](GlobCandidate const& candidate) { return candidate.path.filename() != "drop.md"; };
+        GlobMatches const filtered = RawGlob(acceptDir, "*.md", withoutDrop);
+        ExpectEqual(namesOf(filtered), std::vector<std::filesystem::path>{ "keep.md" }, "the acceptMatch predicate should hide one match while its siblings stay");
+        ExpectEqual(filtered.totalMatches, std::size_t{ 1 }, "a rejected match should not be counted in totalMatches");
+
+        std::filesystem::remove_all(acceptDir);
+    }
+
+    // A rootDir that is not a directory is an empty result for the guardrailed entry point, because it is
+    // validating a caller's root, and an error for the raw walk, because the directory to search was named.
+    {
+        std::filesystem::path const missingRoot = tempDir / "no_such_directory";
+        ExpectEqual(namesOf(Glob(missingRoot, "*.txt")).size(), std::size_t{ 0 }, "Glob should return an empty result for a rootDir that is not a directory");
+
+        bool threw = false;
+        try
+        {
+            RawGlob(missingRoot, "*.txt");
+        }
+        catch (InvalidGlobPatternError const&)
+        {
+            threw = true;
+        }
+        Expect(threw, "RawGlob should throw InvalidGlobPatternError when the directory it must search is not a directory");
     }
 
     std::filesystem::remove_all(tempDir);

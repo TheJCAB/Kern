@@ -637,10 +637,12 @@ int Run(CommandLineOptions const& options)
                 case PromptCommandKind::promptFiles:
                 {
                     // '/prompt-files <GLOB>' fills the same one-shot staging area as '/prompt-file', from every file
-                    // the pattern matches below the working directory, and returns to the prompt as well.
+                    // the pattern matches, and returns to the prompt as well. This command is typed by the person at
+                    // the prompt, so it searches with RawGlob: a tool's confinement guardrail must not decide what the
+                    // person may point at, and a pattern with a drive or a leading '/' anchors itself.
                     if (command.argument.empty())
                     {
-                        std::println("Usage: /prompt-files <glob>. Every file the pattern matches is attached to the next prompt only; the pattern is relative to the working directory.");
+                        std::println("Usage: /prompt-files <glob>. Every file the pattern matches is attached to the next prompt only; a relative pattern is matched against the working directory, and on a path with a drive name such as X:\\TEMP\\*.md the pattern is searched from its own directory.");
                         break;
                     }
                     std::string const line = commandLine(command);
@@ -652,7 +654,7 @@ int Run(CommandLineOptions const& options)
                     GlobMatches matches;
                     try
                     {
-                        matches = Glob(root, command.argument);
+                        matches = RawGlob(root, command.argument);
                     }
                     catch (GlobPatternError const& error)
                     {
@@ -669,7 +671,7 @@ int Run(CommandLineOptions const& options)
                     {
                         // The sizes come from the file system rather than from the contents, so an oversized set is
                         // measured without reading any of it.
-                        auto addBytes = [&root](std::size_t total, GlobResult const& match) -> std::size_t
+                        auto addBytes = [&matches](std::size_t total, GlobResult const& match) -> std::size_t
                         {
                             if (match.type != std::filesystem::file_type::regular)
                             {
@@ -677,7 +679,7 @@ int Run(CommandLineOptions const& options)
                             }
 
                             std::error_code error;
-                            std::uintmax_t const size = std::filesystem::file_size(root / match.name, error);
+                            std::uintmax_t const size = std::filesystem::file_size(matches.rootDir / match.name, error);
                             if (error)
                             {
                                 return total;
@@ -702,7 +704,7 @@ int Run(CommandLineOptions const& options)
                         {
                             continue;
                         }
-                        paths.push_back(root / match.name);
+                        paths.push_back(matches.rootDir / match.name);
                     }
 
                     PromptFileAddResult const staged = staging.Add(paths, force);

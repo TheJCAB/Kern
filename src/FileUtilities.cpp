@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <generator>
@@ -246,15 +247,48 @@ bool IsIgnoredDirectory(std::filesystem::path const& entryName, std::span<std::s
     return false;
 }
 
+// True when a pattern segment is a wildcard rather than a literal name.
+bool HasGlobWildcard(std::filesystem::path const& segment)
+{
+    using Char = std::filesystem::path::value_type;
+
+    return segment.native().find(Char{ '*' }) != std::filesystem::path::string_type::npos
+        || segment.native().find(Char{ '?' }) != std::filesystem::path::string_type::npos;
+}
+
+// Reject unsupported constructs in the raw pattern, before any normalisation, so the diagnostic names exactly
+// what the caller typed. Braces are checked first so a pattern with both reports braces.
+void ThrowIfUnsupportedGlobPattern(std::string_view const pattern)
+{
+    if (pattern.find('{') != std::string_view::npos)
+    {
+        throw UnsupportedGlobPatternError("parameter 'pattern' uses braces, which are not supported; the pattern language is '*', '?', '**' and literal text");
+    }
+    if (pattern.find('[') != std::string_view::npos)
+    {
+        throw UnsupportedGlobPatternError("parameter 'pattern' uses character classes, which are not supported; the pattern language is '*', '?', '**' and literal text");
+    }
+}
+
 // Recursive generator.
-std::generator<GlobResult> GlobInternal(std::filesystem::path rootDir, std::ranges::input_range auto const& pattern, bool recurseAll = false, std::span<std::string const> ignoredDirectories = {})
+//
+// The walk holds no opinions: it yields whatever the pattern reaches and consults the optional predicates in
+// GlobOptions only where a caller's guardrail lives. Two things it must know on its own are the pattern
+// language and termination: a raw walk follows symlinks, so it refuses to enter a directory that the current
+// descent path already reached through another name. That is termination, not policy; a directory reachable by
+// two independent names is still walked twice.
+std::generator<GlobResult> GlobInternal(
+    std::filesystem::path rootDir,
+    std::ranges::input_range auto const& pattern,
+    GlobOptions const& options,
+    bool recurseAll = false,
+    std::vector<std::filesystem::path> resolvedAncestors = {})
 {
     std::error_code error;
 
     auto segmentEndIt = std::ranges::end(pattern);
+    auto segmentIt    = std::ranges::begin(pattern);
 
-    auto segmentIt     = std::ranges::begin(pattern);
-    
     while (segmentIt != segmentEndIt && *segmentIt == "**"_path)
     {
         // Note: this is benign if we encounter redundant repetitions like "**/**"
@@ -268,82 +302,76 @@ std::generator<GlobResult> GlobInternal(std::filesystem::path rootDir, std::rang
         {
             // "**" as the end of the search implies a "/*"
             std::filesystem::path::string_type const star = "*"_path;
-            co_yield std::ranges::elements_of(GlobInternal(rootDir, std::ranges::subrange{ &star, &star + 1 }, true, ignoredDirectories));
+            co_yield std::ranges::elements_of(GlobInternal(rootDir, std::ranges::subrange{ &star, &star + 1 }, options, true, resolvedAncestors));
         }
         co_return;
     }
 
     auto const nextSegmentIt = std::next(segmentIt);
 
-    auto const& segment = *segmentIt;
-    if (segment == ".."_path)
-    {
-        throw InvalidGlobPatternError("parameter 'pattern' contains a '..' segment, which is not supported");
-    }
+    auto const& segment   = *segmentIt;
+    bool const  specified = !HasGlobWildcard(segment);
 
     for (auto const& entry : std::filesystem::directory_iterator(rootDir, std::filesystem::directory_options::skip_permission_denied, error))
     {
         auto const entryName = entry.path().filename();
+        std::filesystem::path const entryPath = rootDir / entryName;
 
-        // A symlink is never followed: its target can be outside the tree being searched, so
-        // descending through one would make a glob silently walk out of the workspace. A symlinked
-        // file is still reported as a match (the reader validates the resolved path again), but a
-        // symlinked directory is a leaf and recursion stops there.
-        std::error_code symlinkError;
-        bool const      isSymlink = entry.is_symlink(symlinkError);
+        std::error_code canonicalError;
+        std::filesystem::path const resolved = std::filesystem::weakly_canonical(entryPath, canonicalError);
 
-        // The ignore set applies to entries below rootDir only: this loop never sees rootDir itself.
-        if (entry.is_directory(error) && IsIgnoredDirectory(entryName, ignoredDirectories))
+        bool const isDirectory = entry.is_directory(error);
+
+        GlobCandidate const candidate{ entryPath, resolved, specified };
+
+        // A directory a guardrail refuses is skipped whole: neither entered nor reported.
+        if (isDirectory && options.descend && !options.descend(candidate))
         {
             continue;
         }
+
+        // Termination only: a directory already on the descent path is not entered again, but it may still be
+        // reported as a match. Every recursion appends its own resolved path to a copy of this list.
+        bool const canEnter = isDirectory && std::ranges::find(resolvedAncestors, resolved) == resolvedAncestors.end();
 
         if (MatchGlobSegment(segment, entryName))
         {
             if (nextSegmentIt == segmentEndIt)
             {
                 // Found a leaf. File or directory, doesn't matter, it's a hit.
-                co_yield GlobResult{
-                    .name = rootDir / entryName,
-                    .type = entry.status(error).type(),
-                };
+                if (!options.acceptMatch || options.acceptMatch(candidate))
+                {
+                    co_yield GlobResult{
+                        .name = entryPath,
+                        .type = entry.status(error).type(),
+                    };
+                }
             }
-            else if (!isSymlink && entry.is_directory(error))
+            else if (canEnter)
             {
                 // Note: even if recurseAll is set, we've now matched a newer segment.
                 // So we must consider the recursion "spent" and not continue the recursion here.
-                co_yield std::ranges::elements_of(GlobInternal(rootDir / entryName, std::ranges::subrange{ nextSegmentIt, segmentEndIt }, false, ignoredDirectories));
+                auto ancestors = resolvedAncestors;
+                ancestors.push_back(resolved);
+                co_yield std::ranges::elements_of(GlobInternal(entryPath, std::ranges::subrange{ nextSegmentIt, segmentEndIt }, options, false, std::move(ancestors)));
             }
         }
 
-        if (recurseAll && !isSymlink && entry.is_directory(error))
+        if (recurseAll && canEnter)
         {
             // recurseAll means we search in every subdirectory, whether it matched or not.
             // Note: we swallow this directory into the recurseAll pattern and keep searching,
             // which makes this recursion different from when we recursed a match above.
-            co_yield std::ranges::elements_of(GlobInternal(rootDir / entryName, std::ranges::subrange{ segmentIt, segmentEndIt }, true, ignoredDirectories));
+            auto ancestors = resolvedAncestors;
+            ancestors.push_back(resolved);
+            co_yield std::ranges::elements_of(GlobInternal(entryPath, std::ranges::subrange{ segmentIt, segmentEndIt }, options, true, std::move(ancestors)));
         }
     }
 }
 
-GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view const pattern, GlobOptions const& options)
+GlobMatches RawGlob(std::filesystem::path const& rootDir, std::string_view const pattern, GlobOptions const& options)
 {
-    std::filesystem::path normalizedRootDir = rootDir.lexically_normal();
-    if (!std::filesystem::exists(normalizedRootDir) || !std::filesystem::is_directory(normalizedRootDir))
-    {
-        return {};
-    }
-
-    // Reject unsupported constructs in the raw pattern, before any normalisation, so the diagnostic
-    // names exactly what the caller typed. Braces are checked first so a pattern with both reports braces.
-    if (pattern.find('{') != std::string_view::npos)
-    {
-        throw UnsupportedGlobPatternError("parameter 'pattern' uses braces, which are not supported; the pattern language is '*', '?', '**' and literal text");
-    }
-    if (pattern.find('[') != std::string_view::npos)
-    {
-        throw UnsupportedGlobPatternError("parameter 'pattern' uses character classes, which are not supported; the pattern language is '*', '?', '**' and literal text");
-    }
+    ThrowIfUnsupportedGlobPattern(pattern);
 
     // Deduplicate the ignore set, keeping the first-seen order so the applied set reads like the input.
     std::vector<std::string> appliedIgnoredDirectories;
@@ -357,20 +385,62 @@ GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view const pa
 
     // TODO: Use char8_t for UTF-8 content consistently so we don't have to do this here.
     std::u8string_view const utf8Pattern{ reinterpret_cast<char8_t const*>(pattern.data()), pattern.size() };
-    auto normalizedPattern = std::filesystem::path{ utf8Pattern, std::filesystem::path::format::generic_format }.lexically_normal();
-    if (normalizedPattern.has_root_name())
+    std::filesystem::path const normalizedPattern = std::filesystem::path{ utf8Pattern, std::filesystem::path::format::generic_format }.lexically_normal();
+
+    // A root name (a Windows drive) names the directory to search, so the rootDir argument is then irrelevant. A
+    // bare leading '/' is not a root name, so it keeps anchoring the pattern at rootDir, which is how '/file' has
+    // always been read.
+    bool const rooted = normalizedPattern.has_root_name();
+
+    std::filesystem::path const startRoot = rooted ? normalizedPattern.root_path() : rootDir.lexically_normal();
+    if (!std::filesystem::is_directory(startRoot))
     {
-        throw InvalidGlobPatternError("parameter 'pattern' must be relative to root_dir");
-    }
-    if (normalizedPattern.has_root_directory())
-    {
-        normalizedPattern = normalizedPattern.relative_path();
+        throw InvalidGlobPatternError(std::format("parameter 'pattern' starts from a directory that is not an existing directory: {}", startRoot.generic_string()));
     }
 
-    std::vector<GlobResult> matches;
-    for (GlobResult globResult : GlobInternal(normalizedRootDir, normalizedPattern, false, appliedIgnoredDirectories))
+    std::filesystem::path const relativePattern = normalizedPattern.relative_path();
+
+    // Consume the leading literal segments by path arithmetic: a literal directory is entered as a path, so an
+    // ordinary name like any other, while a wildcard segment has to be entered by iterating and matching. The
+    // std::next guard keeps the last segment for the walk, so a lone literal still reports the directory itself.
+    std::filesystem::path searchRoot = startRoot;
+    auto segmentIt                   = relativePattern.begin();
+    auto const segmentEndIt          = relativePattern.end();
+    while (segmentIt != segmentEndIt && std::next(segmentIt) != segmentEndIt && !HasGlobWildcard(*segmentIt))
     {
-        globResult.name = globResult.name.lexically_relative(normalizedRootDir);
+        std::filesystem::path const candidate = searchRoot / *segmentIt;
+        std::error_code error;
+        if (!std::filesystem::is_directory(candidate, error))
+        {
+            break;
+        }
+
+        GlobCandidate const globCandidate{ candidate, std::filesystem::weakly_canonical(candidate, error), true };
+        if (options.descend && !options.descend(globCandidate))
+        {
+            // The pattern names a directory that cannot be searched, so nothing could ever be found in it.
+            throw InvalidGlobPatternError(std::format("parameter 'pattern' selects a directory that cannot be searched: {}", candidate.string()));
+        }
+
+        searchRoot = candidate;
+        ++segmentIt;
+    }
+
+    // The reported rootDir is the directory the names are relative to. A relative pattern keeps the caller's
+    // rootDir, so its names retain the literal prefix the pattern spelled out: Glob(dir, "build/*.txt") reports
+    // "build/generated.txt". A rooted pattern has no caller rootDir to keep, so it reports the directory it
+    // narrowed down to, which is what a person typing X:\TEMP\*.md expects. Either way rootDir / name names the
+    // match and countsByTopLevelDirectory keeps its meaning.
+    std::filesystem::path const base = rooted ? searchRoot : startRoot;
+
+    std::error_code error;
+    std::filesystem::path const resolvedSearchRoot = std::filesystem::weakly_canonical(searchRoot, error);
+
+    std::ranges::subrange remainingSegments{ segmentIt, segmentEndIt };
+    std::vector<GlobResult> matches;
+    for (GlobResult globResult : GlobInternal(searchRoot, remainingSegments, options, false, { resolvedSearchRoot }))
+    {
+        globResult.name = globResult.name.lexically_relative(base);
         matches.push_back(std::move(globResult));
     }
 
@@ -384,6 +454,7 @@ GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view const pa
 
     // Report over the whole result set, before any capping.
     GlobMatches result;
+    result.rootDir            = base;
     result.totalMatches       = matches.size();
     result.ignoredDirectories = std::move(appliedIgnoredDirectories);
     for (GlobResult const& match : matches)
@@ -400,4 +471,38 @@ GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view const pa
     result.matches = std::move(matches);
 
     return result;
+}
+
+GlobMatches Glob(std::filesystem::path const& rootDir, std::string_view const pattern, GlobOptions const& options)
+{
+    std::filesystem::path const normalizedRootDir = rootDir.lexically_normal();
+    if (!std::filesystem::exists(normalizedRootDir) || !std::filesystem::is_directory(normalizedRootDir))
+    {
+        return {};
+    }
+
+    // TODO: Use char8_t for UTF-8 content consistently so we don't have to do this here.
+    std::u8string_view const utf8Pattern{ reinterpret_cast<char8_t const*>(pattern.data()), pattern.size() };
+    std::filesystem::path const normalizedPattern = std::filesystem::path{ utf8Pattern, std::filesystem::path::format::generic_format }.lexically_normal();
+    if (normalizedPattern.has_root_name())
+    {
+        throw InvalidGlobPatternError("parameter 'pattern' must be relative to root_dir");
+    }
+
+    // Every guardrail lives here, as predicates the walk consults, so the walk itself decides nothing.
+    // Confinement needs no pattern inspection: a ".." segment, or a symlink that leaves rootDir, resolves
+    // outside it and is refused, which is what keeps every returned name inside rootDir. The ignore set applies
+    // only to entries the pattern did not name literally, so a directory written out in the pattern is still
+    // searched. Consequence, accepted deliberately: Glob(rootDir, "../*.txt") throws, and so does a pattern that
+    // names a symlinked directory pointing outside rootDir, because a named directory that cannot be searched is
+    // an error rather than silent emptiness.
+    std::filesystem::path const resolvedRootDir = std::filesystem::weakly_canonical(normalizedRootDir);
+    GlobOptions guarded = options;
+    guarded.descend = [resolvedRootDir, ignored = options.ignoredDirectories](GlobCandidate const& candidate)
+    {
+        return IsWithin(resolvedRootDir, candidate.resolved) && (candidate.specified || !IsIgnoredDirectory(candidate.path.filename(), ignored));
+    };
+
+    // Deliberately no acceptMatch: a symlinked file inside rootDir is a legitimate match.
+    return RawGlob(normalizedRootDir, pattern, guarded);
 }

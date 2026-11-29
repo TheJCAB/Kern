@@ -1,6 +1,5 @@
 #include "Session.h"
 
-#include "ChatTransport.h"
 #include "Conversation.h"
 #include "ErrorRecovery.h"
 #include "JsonUtilities.h"
@@ -26,6 +25,63 @@
 #include <string_view>
 #include <vector>
 
+namespace
+{
+    // Appends the calls the model wrote as XML in `text` that `calls` does not already hold: the service reports some
+    // tool calls natively and some only in the prose, and one call must never be dispatched twice.
+    void AppendUniqueXmlToolCalls(std::vector<ToolCall>& calls, std::string_view text)
+    {
+        for (ToolCall toolCall : ParseToolCallsXml(text))
+        {
+            if (std::ranges::find(calls, toolCall) == calls.end())
+            {
+                calls.push_back(std::move(toolCall));
+            }
+        }
+    }
+}
+
+// The extracted normalisation/merge step: it builds no payload, writes no log and executes nothing directly.
+SessionDetail::NormalisedResponse SessionDetail::NormaliseResponse(ModelResponse const& response,
+                                                                  ToolsRuntimeContext const& toolContext,
+                                                                  std::string_view sessionId,
+                                                                  std::span<ToolDefinition const> tools)
+{
+    SessionDetail::NormalisedResponse normalised;
+    normalised.reason           = response.reason;
+    normalised.toolCalls        = response.toolCalls;
+    normalised.assistantContent = response.content;
+
+    // The old textual form: the model wrote one call and its result as prose, so the turn appends both and runs
+    // nothing. This is checked before the merge and for every reason, exactly as the loop did.
+    if (!response.content.empty())
+    {
+        if (std::optional<std::string> prose = ParseToolCall(response.content, toolContext, sessionId, tools))
+        {
+            normalised.proseToolResult = std::move(*prose);
+            return normalised;
+        }
+    }
+
+    if (response.reason != ResponseFinishReason::stop)
+    {
+        return normalised;
+    }
+
+    // An answer that says it stopped can still carry calls the service did not report as calls: merge what the model
+    // wrote as XML into the native calls, and only then decide whether the turn has work to dispatch.
+    std::size_t const nativeToolCalls = normalised.toolCalls.size();
+    AppendUniqueXmlToolCalls(normalised.toolCalls, response.content);
+    if (normalised.toolCalls.empty())
+    {
+        AppendUniqueXmlToolCalls(normalised.toolCalls, response.reasoning);
+    }
+    if (normalised.toolCalls.size() > nativeToolCalls)
+    {
+        normalised.reason = ResponseFinishReason::tool_calls;
+    }
+    return normalised;
+}
 
 struct Session::Pimpl
 {
@@ -97,284 +153,464 @@ struct Session::Pimpl
         std::println("log id: {}", m_log.Id());
     }
 
-    PromptResult RunPrompt(std::string_view prompt, std::span<PromptFile const> promptFiles)
+    // The terminal result of a prompt; the single epilogue turns it into a PromptResult and nothing else does.
+    // Continuation is never a value a stage returns: it is the loops' own business.
+    struct LoopOutcome
+    {
+        enum class Kind { answered, failed };
+        Kind        kind = Kind::failed;
+        bool        ok = false;
+        std::string errorCode;
+        std::string content;
+        bool        stoppedAtTurnLimit = false;
+    };
+
+    // What one attempt at a request produced: the normalised answer with the turn it was recorded as, or the
+    // diagnostic of the failure that replaced it.
+    struct TurnAnswer
+    {
+        enum class Outcome { answered, failed };
+        Outcome                           outcome = Outcome::failed;
+        SessionDetail::NormalisedResponse response{};
+        ChatTransport::Exchange           exchange{};
+        std::string                       error;
+        std::unique_ptr<TurnRecord>       turnRecord;
+        [[nodiscard]] bool Failed() const { return outcome == Outcome::failed; }
+    };
+
+    // What one dispatched turn decided: the conversation continues, or the prompt is over with this result.
+    struct TurnDispatch
+    {
+        enum class Outcome { continueTurn, promptEnded };
+        Outcome     outcome = Outcome::continueTurn;
+        LoopOutcome result{};
+        [[nodiscard]] bool PromptEnded() const { return outcome == Outcome::promptEnded; }
+    };
+
+    // The stage that ends a prompt whose turn budget is gone for good.
+    [[nodiscard]] LoopOutcome OutOfTurns() const
+    {
+        return {
+            .kind      = LoopOutcome::Kind::failed,
+            .errorCode = std::string(TurnLimitErrorCode),
+            .content   = std::format("The model spent all {} turns this session is allowed without producing a final answer; everything done so far is in the conversation and can be continued if more turns are granted", m_maxTurns),
+        };
+    }
+
+    // The value builder that assembles this turn's request; it decides nothing about control flow.
+    json BuildTurnPayload(std::string userMessage) const
+    {
+        // The context note is the lowest precedence of the four, and it costs the same every turn instead of
+        // growing with the history, which is why it stays transient rather than entering the conversation.
+        if (m_conversationTokens)
+        {
+            if (!userMessage.empty())
+            {
+                userMessage += "\n\n";
+            }
+            userMessage += std::format(
+                "[Context] The conversation occupied about {} at the previous request, which is the service's own token count for that request rather than a figure this harness computes, so the request you are reading is somewhat larger by whatever was added since. This note is shown for this request only and is never added to the conversation.",
+                DescribeContextSize(*m_conversationTokens, m_contextWindowTokens)
+            );
+        }
+
+        return BuildChatPayload(m_conversationHistory, userMessage, {
+            .modelName = m_modelName,
+            .tools = m_tools,
+            .maxTokens = m_maxTokens,
+        });
+    }
+
+    // The nested request/response loop. A failed request and a cut-off response are both answered by sending the same
+    // request again with that policy's temporary messages, so this is where both interruptions are handled. Borrows the
+    // two policies whose interruptions are answered by another request, and loops until one attempt produces an answer
+    // the turn loop can act on, or until a policy has spent its retries.
+    [[nodiscard]] TurnAnswer AskModel(StreamedRequest const& streamedRequest, OutputSink const& output, std::string userMessage)
+    {
+        TokenLimitRecovery tokenLimit;
+        ErrorRecovery      errorPolicy;
+
+        while (true)
+        {
+            m_log.SetSequence(m_currentTurn);
+
+            // Each request attempt owns its own record, so a failed attempt is written as "error" and a later attempt
+            // never overwrites what the service said.
+            auto turnRecord = std::make_unique<TurnRecord>(m_recorder, m_currentTurn);
+
+            output(std::format("===============================\nTurn {} [{}]\n", m_currentTurn, m_log.Id()));
+
+            // Transient messages for this request only, highest precedence first: the report instruction outranks a
+            // failure report, which outranks a cut-off nudge.
+            auto& errorMessage = errorPolicy.Message();
+            auto& tokenLimitMessage = tokenLimit.Message();
+
+            if (!errorMessage.empty())
+            {
+                if (!userMessage.empty())
+                {
+                    userMessage += "\n\n";
+                }
+                userMessage += errorMessage;
+            }
+
+            if (!tokenLimitMessage.empty())
+            {
+                if (!userMessage.empty())
+                {
+                    userMessage += "\n\n";
+                }
+                userMessage += tokenLimitMessage;
+            }
+
+            json const payload = BuildTurnPayload(userMessage);
+            Log(LogLevel::debug, "m_currentTurn {}: sending {} messages to model '{}' (request saved as log {}_{:03}_request.json)",
+                m_currentTurn, m_conversationHistory.size(), m_modelName, m_log.Id(), m_currentTurn);
+
+            ++m_currentTurn;
+
+            // A tool call runs on behalf of this turn, and the subagent tools use the number to refuse two
+            // resumes of one subagent session in the same turn.
+            m_toolContext.turnEpoch = m_currentTurn;
+
+            ChatTransport::Exchange           exchange;
+            SessionDetail::NormalisedResponse normalised;
+            try
+            {
+                exchange   = streamedRequest(m_endpointDescriptor, payload, m_log);
+                normalised = SessionDetail::NormaliseResponse(exchange.response, m_toolContext, m_id.id, m_tools);
+            }
+            catch (std::exception const& error)
+            {
+                // A failed request is not fatal: report it to the model so that it can try again, and give up only
+                // once the consecutive failures have spent every retry.
+                output(std::format("agent error: {}\n", error.what()));
+                turnRecord->SetFinishReason("error");
+                errorPolicy.OnFailure(error.what());
+                if (errorPolicy.Exhausted())
+                {
+                    return { .outcome = TurnAnswer::Outcome::failed, .error = error.what() };
+                }
+                continue;
+            }
+
+            RecordExchange(exchange, *turnRecord);
+
+            if (exchange.response.reason == ResponseFinishReason::length && !tokenLimit.Exhausted())
+            {
+                // Token cap hit mid-thought: for one request only, show the model its partial output and tell it to act.
+                // The replacement response is what ends up in the history.
+                tokenLimit.OnCutOff(exchange.response.reasoning, exchange.response.content, m_maxTokens);
+                continue;
+            }
+
+            return {
+                .outcome    = TurnAnswer::Outcome::answered,
+                .response   = std::move(normalised),
+                .exchange   = std::move(exchange),
+                .turnRecord = std::move(turnRecord),
+            };
+        }
+    }
+
+    // Records everything the exchange carries: the answer as the service sent it, what it cost and why it stopped.
+    void RecordExchange(ChatTransport::Exchange const& exchange, TurnRecord& turnRecord)
+    {
+        json assembledResponse{
+            { "reason"   , to_string(exchange.response.reason) },
+            { "reasoning", exchange.response.reasoning         },
+            { "content"  , exchange.response.content           },
+        };
+
+        json::array_t tool_calls;
+        for (auto&& call : exchange.response.toolCalls)
+        {
+            tool_calls.push_back(json{
+                { "id"       , call.id },
+                { "name"     , call.name },
+                { "arguments", call.arguments },
+            });
+        }
+
+        assembledResponse["tool_calls"] = std::move(tool_calls);
+
+        m_log.Write("response", assembledResponse.dump(2));
+
+        turnRecord.SetResponseDuration(exchange.duration);
+        if (exchange.usage.is_object() && !exchange.usage.empty())
+        {
+            turnRecord.SetUsage(exchange.usage);
+            m_lastUsage = exchange.usage;
+            // The running estimate: this is the conversation the next request will carry.
+            m_conversationTokens = EstimateConversationTokens(ParseTokenUsage(exchange.usage));
+        }
+        turnRecord.SetFinishReason(to_string(exchange.response.reason));
+        turnRecord.SetAssistantText(exchange.response.content);
+    }
+
+    // The only stage that turns an exhausted request-failure policy into the failure that ends the prompt; the
+    // reporting of each failed attempt belongs to the request loop, which sends them.
+    [[nodiscard]] LoopOutcome RequestFailedOutcome(TurnAnswer const& answer) const
+    {
+        return {
+            .kind      = LoopOutcome::Kind::failed,
+            .errorCode = "request_failed",
+            .content   = std::format("The model request failed {} times in a row: {}", ErrorRecovery::MaxRetries, answer.error),
+        };
+    }
+
+    // The stage that routes an answer by the reason the turn must act on: it either dispatches the turn's work or ends
+    // the prompt with the result the dispatch carries.
+    [[nodiscard]] TurnDispatch HandleAnswer(OutputSink const& output, TurnRecord& turnRecord, TurnAnswer const& answer)
+    {
+        SessionDetail::NormalisedResponse const& response = answer.response;
+
+        if (!response.proseToolResult.empty())
+        {
+            // The old textual form: the model wrote one call and its result as prose, so both go into the history and
+            // nothing is executed.
+            output(std::format("tool> {} -> {}\n\n", OneLine(response.assistantContent, 20), OneLine(response.proseToolResult, 20)));
+
+            m_conversationHistory.push_back({
+                .role    = "assistant",
+                .content = response.assistantContent,
+            });
+            m_conversationHistory.push_back({
+                .role    = "user",
+                .content = response.proseToolResult,
+            });
+            return { .outcome = TurnDispatch::Outcome::continueTurn };
+        }
+
+        if (response.reason == ResponseFinishReason::stop)
+        {
+            return HandleStoppedTurn(response);
+        }
+
+        if (response.reason == ResponseFinishReason::tool_calls)
+        {
+            return HandleToolCallTurn(output, turnRecord, answer);
+        }
+
+        if (response.reason == ResponseFinishReason::length)
+        {
+            // The cut-off retries were spent inside the request loop, so there is nothing left to nudge and the prompt
+            // gives up on the cut-off it cannot recover from.
+            output("Response hit the token limit again without producing a tool call or an answer; giving up\n");
+            return {
+                .outcome = TurnDispatch::Outcome::promptEnded,
+                .result  = {
+                    .kind      = LoopOutcome::Kind::failed,
+                    .errorCode = "length",
+                    .content   = "The model hit the token limit repeatedly without producing a tool call or an answer",
+                },
+            };
+        }
+
+        // Only the two reasons the session has no answer for are left, and neither has a defined behaviour yet.
+        output(std::format("TODO: stop reason {}\n", to_string(response.reason)));
+        throw std::runtime_error(std::string("TODO: stop reason ") + to_string(response.reason));
+    }
+
+    // The stage that ends the prompt with the answer the model wrote.
+    [[nodiscard]] TurnDispatch HandleStoppedTurn(SessionDetail::NormalisedResponse const& response)
+    {
+        m_conversationHistory.push_back({
+            .role      = "assistant",
+            .content   = response.assistantContent,
+        });
+        return {
+            .outcome = TurnDispatch::Outcome::promptEnded,
+            .result  = {
+                .kind               = LoopOutcome::Kind::answered,
+                .ok                 = true,
+                .content            = response.assistantContent,
+                .stoppedAtTurnLimit = m_maxTurns != 0 && m_currentTurn >= m_maxTurns,
+            },
+        };
+    }
+
+    // The stage that runs the calls the turn asked for and hands their results back to the model.
+    [[nodiscard]] TurnDispatch HandleToolCallTurn(OutputSink const& output, TurnRecord& turnRecord, TurnAnswer const& answer)
+    {
+        SessionDetail::NormalisedResponse const& response = answer.response;
+
+        if (response.toolCalls.empty())
+        {
+            if (response.assistantContent.empty())
+            {
+                output("The model said it was calling tools, but we didn't find any tool to call\n");
+                throw std::runtime_error("The model said it was calling tools, but we didn't find any tool to call");
+            }
+
+            // Figure it's really a stop...?
+            m_conversationHistory.push_back({
+                .role      = "assistant",
+                .content   = response.assistantContent,
+            });
+            return {
+                .outcome = TurnDispatch::Outcome::promptEnded,
+                .result  = {
+                    .kind               = LoopOutcome::Kind::answered,
+                    .ok                 = true,
+                    .content            = response.assistantContent,
+                    .stoppedAtTurnLimit = m_maxTurns != 0 && m_currentTurn >= m_maxTurns,
+                },
+            };
+        }
+
+        // The assistant turn that asked for these calls belongs in the history too: without it the tool results
+        // answer calls the model cannot see, and an OpenAI-style endpoint rejects such orphan tool messages.
+        m_conversationHistory.push_back(MakeAssistantToolCallsMessage(response.assistantContent, response.toolCalls));
+        for (ToolCall const& toolCall : response.toolCalls)
+        {
+            output(std::format("\ntool call [{}]> {}({})\n", toolCall.id, toolCall.name, OneLine(toolCall.arguments.dump(), 60)));
+            turnRecord.AddToolCall(json{ { "id", toolCall.id }, { "name", toolCall.name }, { "arguments", toolCall.arguments } });
+            std::string toolResult;
+            try
+            {
+                toolResult = CallTool(toolCall.name, toolCall.arguments, m_toolContext, m_id.id, m_tools);
+            }
+            catch (std::exception const& error)
+            {
+                // A call that cannot run becomes an error result in the conversation: it must never reach the
+                // request-failure path, which would report the failure instead of letting the model react to it.
+                toolResult = json{ { "error", error.what() } }.dump();
+            }
+            turnRecord.AddToolResult(toolCall.name, toolResult);
+            output(std::format("\ntool result [{}]> {} -> {}\n", toolCall.id, toolCall.name, OneLine(toolResult, 60)));
+            m_conversationHistory.push_back(MakeToolResultMessage(toolCall.id, toolResult));
+        }
+        return { .outcome = TurnDispatch::Outcome::continueTurn };
+    }
+
+    // The nested loop that spends the report turns: the couple of temporary turns granted after the budget ran out,
+    // which encourage the model to wrap things up. It owns that interruption, so no flag has to carry it.
+    [[nodiscard]] LoopOutcome RunWrapUpTurn(StreamedRequest const& streamedRequest, OutputSink const& output)
+    {
+        TurnLimitRecovery turnLimit;
+        turnLimit.OfferWrapUp(m_currentTurn, m_maxTurns);
+
+        TurnAnswer const answer = AskModel(streamedRequest, output, turnLimit.Message());
+        if (answer.Failed())
+        {
+            return RequestFailedOutcome(answer);
+        }
+
+        SessionDetail::NormalisedResponse const& response = answer.response;
+
+        if (!response.proseToolResult.empty())
+        {
+            // The old textual form, exactly as the main loop handles it: both messages go into the history and
+            // nothing is executed.
+            output(std::format("tool> {} -> {}\n\n", OneLine(response.assistantContent, 20), OneLine(response.proseToolResult, 20)));
+
+            m_conversationHistory.push_back({
+                .role    = "assistant",
+                .content = response.assistantContent,
+            });
+            m_conversationHistory.push_back({
+                .role    = "user",
+                .content = response.proseToolResult,
+            });
+        }
+        else
+        {
+            switch (response.reason)
+            {
+                case ResponseFinishReason::stop:
+                    m_conversationHistory.push_back({
+                        .role    = "assistant",
+                        .content = response.assistantContent,
+                    });
+                    return {
+                        .kind               = LoopOutcome::Kind::answered,
+                        .ok                 = true,
+                        .content            = response.assistantContent,
+                        .stoppedAtTurnLimit = true,
+                    };
+                case ResponseFinishReason::tool_calls:
+                    // The report turn went to a tool call, so there will be no report. The tool is not
+                    // executed: the model was told in the instruction that it would not be.
+                    output("The model spent its final report turn on a tool call instead of writing a report\n");
+                    break;
+                case ResponseFinishReason::length:
+                    output("Response hit the token limit again without producing a tool call or an answer; giving up\n");
+                    return {
+                        .kind      = LoopOutcome::Kind::failed,
+                        .errorCode = "length",
+                        .content   = "The model hit the token limit repeatedly without producing a tool call or an answer",
+                    };
+                case ResponseFinishReason::notFinished:
+                case ResponseFinishReason::content_filter:
+                    output(std::format("TODO: stop reason {}\n", to_string(response.reason)));
+                    throw std::runtime_error(std::string("TODO: stop reason ") + to_string(response.reason));
+            }
+        }
+
+        return OutOfTurns();
+    }
+
+    // The main turn loop: it owns the budget interruption and leaves the two request-level ones to the request loop.
+    [[nodiscard]] LoopOutcome RunTurnLoop(StreamedRequest const& streamedRequest, OutputSink const& output)
+    {
+        while (true)
+        {
+            // First decide whether we ran out of the budgeted turns.
+            if (m_maxTurns != 0 && m_currentTurn >= m_maxTurns)
+            {
+                // We ran out of turn budget. We run an extra turn so the model can complete the session's answer.
+                // Once one has been offered and spent, the session is out of turns.
+                return RunWrapUpTurn(streamedRequest, output);
+            }
+
+            TurnAnswer const answer = AskModel(streamedRequest, output, "");
+            if (answer.Failed())
+            {
+                return RequestFailedOutcome(answer);
+            }
+
+            TurnDispatch const dispatch = HandleAnswer(output, *answer.turnRecord, answer);
+            if (dispatch.PromptEnded())
+            {
+                return dispatch.result;
+            }
+        }
+    }
+
+    // The one epilogue of the loop: every outcome becomes a PromptResult here and nowhere else.
+    [[nodiscard]] PromptResult MakePromptResult(LoopOutcome const& outcome) const
+    {
+        return {
+            .ok                 = outcome.ok,
+            .errorCode          = outcome.errorCode,
+            .content            = outcome.content,
+            .turnsUsed          = m_currentTurn,
+            .stoppedAtTurnLimit = outcome.stoppedAtTurnLimit,
+        };
+    }
+
+    PromptResult RunPrompt(std::string_view prompt, std::span<PromptFile const> promptFiles, StreamedRequest const& streamedRequest, OutputSink const& output)
     {
         if (prompt.empty())
         {
             return { .ok = false, .errorCode = "empty_prompt", .content = {}, .turnsUsed = 0 };
         }
 
-        std::println("===============================\n[{}]\nPrompt: {}", m_log.Id(), prompt);
+        output(std::format("===============================\n[{}]\nPrompt: {}\n", m_log.Id(), prompt));
         for (PromptFile const& promptFile : promptFiles)
         {
-            std::println("Prompt file: {}", promptFile.filename);
+            output(std::format("Prompt file: {}\n", promptFile.filename));
         }
 
         m_conversationHistory.push_back(MakePromptMessage(prompt, promptFiles));
 
-        // Each policy owns one kind of interruption: a cut-off response, a failed request, a spent turn budget.
-        TokenLimitRecovery tokenLimitRecovery;
-
-        ErrorRecovery errorRecovery;
-
-        TurnLimitRecovery turnLimitRecovery;
-
-        bool reportTurnOffered = false;
-
-        while (true)
-        {
-            // The report turns are extra turns granted beyond the budget to a model that still owes the
-            // session an answer. Once one has been offered and spent, the session is out of turns.
-            if (m_maxTurns != 0 && m_currentTurn >= m_maxTurns + turnLimitRecovery.PendingWrapUpTurns())
-            {
-                if (reportTurnOffered)
-                {
-                    break;
-                }
-                reportTurnOffered = true;
-                turnLimitRecovery.OfferWrapUp(m_currentTurn, m_maxTurns);
-                continue;
-            }
-            m_log.SetSequence(m_currentTurn);
-
-            TurnRecord turnRecord{ m_recorder, m_currentTurn };
-            std::println("===============================\nTurn {} [{}]", m_currentTurn, m_log.Id());
-            try
-            {
-                // Transient messages for this request only, highest precedence first: the report instruction outranks a
-                // failure report, which outranks a cut-off nudge.
-                std::vector<ConversationMessage> transientMessages;
-                transientMessages.insert(transientMessages.end(), turnLimitRecovery.Messages().begin(), turnLimitRecovery.Messages().end());
-                transientMessages.insert(transientMessages.end(), errorRecovery.Messages().begin(), errorRecovery.Messages().end());
-                transientMessages.insert(transientMessages.end(), tokenLimitRecovery.Messages().begin(), tokenLimitRecovery.Messages().end());
-                // The context note is the lowest precedence of the four, and it costs the same every turn instead of
-                // growing with the history, which is why it stays transient rather than entering the conversation.
-                if (m_conversationTokens)
-                {
-                    transientMessages.push_back({
-                        .role    = "user",
-                        .content = std::format(
-                            "[Context] The conversation occupied about {} at the previous request, which is the service's own token count for that request rather than a figure this harness computes, so the request you are reading is somewhat larger by whatever was added since. This note is shown for this request only and is never added to the conversation.",
-                            DescribeContextSize(*m_conversationTokens, m_contextWindowTokens)),
-                    });
-                }
-                json const payload = BuildChatPayload(m_conversationHistory, transientMessages, {
-                    .modelName = m_modelName,
-                    .tools = m_tools,
-                    .maxTokens = m_maxTokens,
-                });
-                Log(LogLevel::debug, "m_currentTurn {}: sending {} messages to model '{}' (request saved as log {}_{:03}_request.json)",
-                    m_currentTurn, m_conversationHistory.size(), m_modelName, m_log.Id(), m_currentTurn);
-
-                ++m_currentTurn;
-
-                // A tool call runs on behalf of this turn, and the subagent tools use the number to refuse two
-                // resumes of one subagent session in the same turn.
-                m_toolContext.turnEpoch = m_currentTurn;
-
-                ChatTransport::Exchange const exchange = ChatTransport::SendStreamedChatRequest(m_endpointDescriptor, payload, m_log);
-
-                json assembledResponse{
-                    { "reason"   , to_string(exchange.response.reason) },
-                    { "reasoning", exchange.response.reasoning         },
-                    { "content"  , exchange.response.content           },
-                };
-
-                json::array_t tool_calls;
-                for (auto&& call : exchange.response.toolCalls)
-                {
-                    tool_calls.push_back(json{
-                        { "id"       , call.id },
-                        { "name"     , call.name },
-                        { "arguments", call.arguments },
-                    });
-                }
-
-                assembledResponse["tool_calls"] = std::move(tool_calls);
-
-                m_log.Write("response", assembledResponse.dump(2));
-
-                turnRecord.SetResponseDuration(exchange.duration);
-                ModelResponse modelResponse = exchange.response;
-
-                if (exchange.usage.is_object() && !exchange.usage.empty())
-                {
-                    turnRecord.SetUsage(exchange.usage);
-                    m_lastUsage = exchange.usage;
-                    // The running estimate: this is the conversation the next request will carry.
-                    m_conversationTokens = EstimateConversationTokens(ParseTokenUsage(exchange.usage));
-                }
-                turnRecord.SetFinishReason(to_string(modelResponse.reason));
-                turnRecord.SetAssistantText(modelResponse.content);
-
-                if (!modelResponse.content.empty())
-                {
-                    // See if we got an old-school textual tool call.
-                    auto toolResponse = ParseToolCall(modelResponse.content, m_toolContext, m_id.id, m_tools);
-                    if (toolResponse)
-                    {
-                        auto& toolResult = toolResponse.value();
-
-                        std::println("tool> {} -> {}\n", OneLine(modelResponse.content, 20), OneLine(toolResult, 20));
-
-                        m_conversationHistory.push_back({
-                            .role    = "assistant",
-                            .content = std::move(modelResponse.content),
-                        });
-                        m_conversationHistory.push_back({
-                            .role    = "user",
-                            .content = toolResult,
-                        });
-                        tokenLimitRecovery.OnProductiveTurn();
-                        errorRecovery.OnProductiveTurn();
-                        continue;
-                    }
-                }
-
-                if (modelResponse.reason == ResponseFinishReason::stop)
-                {
-                    auto const nativeToolCalls = modelResponse.toolCalls.size();
-                    if (!modelResponse.content.empty())
-                    {
-                        for (auto&& toolCall : ParseToolCallsXml(modelResponse.content))
-                        {
-                            if (std::ranges::find(modelResponse.toolCalls, toolCall) == modelResponse.toolCalls.end())
-                            {
-                                modelResponse.toolCalls.push_back(std::move(toolCall));
-                            }
-                        }
-                    }
-                    if (modelResponse.content.empty() && modelResponse.toolCalls.empty())
-                    {
-                        for (auto&& toolCall : ParseToolCallsXml(modelResponse.reasoning))
-                        {
-                            if (std::ranges::find(modelResponse.toolCalls, toolCall) == modelResponse.toolCalls.end())
-                            {
-                                modelResponse.toolCalls.push_back(std::move(toolCall));
-                            }
-                        }
-                    }
-
-                    if (modelResponse.toolCalls.size() > nativeToolCalls)
-                    {
-                        modelResponse.reason = ResponseFinishReason::tool_calls;
-                        std::println("Found {} XML tools", modelResponse.toolCalls.size() > nativeToolCalls);
-                    }
-                    else
-                    {
-                        m_conversationHistory.push_back({
-                            .role      = "assistant",
-                            .content   = modelResponse.content,
-                        });
-                        return {
-                            .ok                 = true,
-                            .errorCode          = {},
-                            .content            = std::move(modelResponse.content),
-                            .turnsUsed          = m_currentTurn,
-                            .stoppedAtTurnLimit = turnLimitRecovery.WrapUpPending(),
-                        };
-                    }
-                }
-
-                if (modelResponse.reason == ResponseFinishReason::tool_calls)
-                {
-                    if (turnLimitRecovery.WrapUpPending())
-                    {
-                        // The report turn went to a tool call, so there will be no report. The tool is not
-                        // executed: the model was told in the instruction that it would not be.
-                        std::println("The model spent its final report turn on a tool call instead of writing a report");
-                        turnLimitRecovery.OnWrapUpTurn();
-                        break;
-                    }
-                    if (modelResponse.toolCalls.empty())
-                    {
-                        if (modelResponse.content.empty())
-                        {
-                            std::println("The model said it was calling tools, but we didn't find any tool to call");
-                            throw std::runtime_error("The model said it was calling tools, but we didn't find any tool to call");
-                        }
-                        else
-                        {
-                            // Figure it's really a stop...?
-                            m_conversationHistory.push_back({
-                                .role      = "assistant",
-                                .content   = modelResponse.content,
-                            });
-                            return {
-                                .ok                 = true,
-                                .errorCode         = {},
-                                .content            = std::move(modelResponse.content),
-                                .turnsUsed          = m_currentTurn,
-                                .stoppedAtTurnLimit = turnLimitRecovery.WrapUpPending(),
-                            };
-                        }
-                    }
-
-                    // The assistant turn that asked for these calls belongs in the history too: without it the tool results
-                    // answer calls the model cannot see, and an OpenAI-style endpoint rejects such orphan tool messages.
-                    m_conversationHistory.push_back(MakeAssistantToolCallsMessage(modelResponse.content, modelResponse.toolCalls));
-                    for (auto const& toolCall : modelResponse.toolCalls)
-                    {
-                        std::println("\ntool call [{}]> {}({})", toolCall.id, toolCall.name, OneLine(toolCall.arguments.dump(), 60));
-                        turnRecord.AddToolCall(json{ { "id", toolCall.id }, { "name", toolCall.name }, { "arguments", toolCall.arguments } });
-                        std::string toolResult = CallTool(toolCall.name, toolCall.arguments, m_toolContext, m_id.id, m_tools);
-                        turnRecord.AddToolResult(toolCall.name, toolResult);
-                        std::println("\ntool result [{}]> {} -> {}", toolCall.id, toolCall.name, OneLine(toolResult, 60));
-                        m_conversationHistory.push_back(MakeToolResultMessage(toolCall.id, toolResult));
-                    }
-                    // A turn that produced work resets the cut-off escalation to the polite first retry.
-                    tokenLimitRecovery.OnProductiveTurn();
-                    // ...and with it the escalation over failed requests.
-                    errorRecovery.OnProductiveTurn();
-                }
-                else if (modelResponse.reason == ResponseFinishReason::length && !tokenLimitRecovery.Exhausted())
-                {
-                    // Token cap hit mid-thought: for one request only, show the model its partial output and tell it to act.
-                    // The replacement response is what ends up in the history.
-                    tokenLimitRecovery.OnCutOff(modelResponse.reasoning, modelResponse.content, m_maxTokens);
-                }
-                else if (modelResponse.reason == ResponseFinishReason::length)
-                {
-                    std::println("Response hit the token limit again without producing a tool call or an answer; giving up");
-                    return {
-                        .ok        = false,
-                        .errorCode = "length",
-                        .content   = "The model hit the token limit repeatedly without producing a tool call or an answer",
-                        .turnsUsed = m_currentTurn,
-                    };
-                }
-                else
-                {
-                    std::println("TODO: stop reason {}", to_string(modelResponse.reason));
-                    throw std::runtime_error(std::string("TODO: stop reason ") + to_string(modelResponse.reason));
-                }
-            }
-            catch (std::exception const& error)
-            {
-                // A failed request is not fatal: report it to the model so that it can try again, and give up only
-                // once the consecutive failures have spent every retry.
-                std::println("agent error: {}", error.what());
-                turnRecord.SetFinishReason("error");
-                errorRecovery.OnFailure(error.what());
-                if (errorRecovery.Exhausted())
-                {
-                    return { .ok        = false,
-                             .errorCode = "request_failed",
-                             .content   = std::format("The model request failed {} times in a row: {}", ErrorRecovery::MaxRetries, error.what()),
-                             .turnsUsed = m_currentTurn };
-                }
-            }
-        }
-
-        return { .ok        = false,
-                 .errorCode = std::string(TurnLimitErrorCode),
-                 .content   = std::format("The model spent all {} turns this session is allowed without producing a final answer; everything done so far is in the conversation and can be continued if more turns are granted", m_maxTurns),
-                 .turnsUsed = m_currentTurn };
+        return MakePromptResult(RunTurnLoop(streamedRequest, output));
     }
 
     // Writes the session manifest before the first request and rewrites it with the outcome afterwards; a throw
     // leaves the manifest marked incomplete, which the harness refuses.
-    PromptResult Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles)
+    PromptResult Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles, StreamedRequest const& streamedRequest, OutputSink const& output)
     {
         // A prompt that reports no usage must not inherit the previous prompt's numbers.
         m_lastUsage = json::object();
@@ -384,7 +620,7 @@ struct Session::Pimpl
         PromptResult result{};
         try
         {
-            result = RunPrompt(prompt, promptFiles);
+            result = RunPrompt(prompt, promptFiles, streamedRequest, output);
         }
         catch (std::exception const& error)
         {
@@ -465,9 +701,9 @@ Session::Session(Session&&) = default;
 
 Session& Session::operator=(Session&&) = default;
 
-Session::PromptResult Session::Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles)
+Session::PromptResult Session::Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles, StreamedRequest const& streamedRequest, OutputSink const& output)
 {
-    return m_pimpl->Prompt(prompt, promptFiles);
+    return m_pimpl->Prompt(prompt, promptFiles, streamedRequest, output);
 }
 
 void Session::GrantTurns(unsigned extraTurns) { m_pimpl->GrantTurns(extraTurns); }

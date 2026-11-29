@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
-#include <vector>
 
 // Recovery policy for a model request that failed outright (a dropped connection, a non-2xx answer, a malformed
 // response) rather than producing an answer: the failure is reported back to the model so that it can try again, for a
@@ -21,7 +20,7 @@ public:
     static constexpr unsigned MaxRetries = 3;
 
     // Messages to append to the next request only; empty until the first failure and after a productive turn.
-    std::vector<ConversationMessage> const& Messages() const { return m_messages; }
+    std::string const& Message() const { return m_message; }
 
     // Failures spent so far since the last productive turn.
     unsigned Retries() const { return m_retries; }
@@ -38,6 +37,6 @@ public:
     void OnFailure(std::string_view diagnostic, std::size_t maxDiagnosticChars = 500);
 
 private:
-    std::vector<ConversationMessage> m_messages;
-    unsigned                         m_retries = 0;
+    std::string m_message;
+    unsigned    m_retries = 0;
 };

@@ -2,21 +2,49 @@
 
 #include "Endpoint.h"
 #include "Conversation.h"
+#include "ChatTransport.h"
 #include "SessionRecorder.h"
 #include "TokenUsage.h"
 #include "ToolUtilities.h"
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // The window to assume only when the service declares none: the conversation size is reported against a window the
 // harness otherwise cannot know, and a conservative window is better than none.
 inline constexpr std::int64_t DefaultContextWindowTokens = 128 * 1024;
+
+// Sends one request payload to the service and returns its normalised answer. The caller supplies it so that the
+// session never names a transport: the harness passes the real one and a test passes a canned exchange.
+using StreamedRequest = std::function<ChatTransport::Exchange(Endpoint const&, nlohmann::json const&, LogFile&)>;
+
+// Where the prose a turn shows its user goes: the terminal in the harness, a buffer in a test.
+using OutputSink = std::function<void(std::string_view)>;
+
+namespace SessionDetail
+{
+    // What one answer contributes to a turn after normalisation: the calls to dispatch, the reason to act on, the text to append.
+    struct NormalisedResponse
+    {
+        std::vector<ToolCall> toolCalls;   // the calls the turn must dispatch
+        ResponseFinishReason  reason = ResponseFinishReason::notFinished; // the reason the turn must act on
+        std::string           assistantContent; // the assistant text this answer contributes, as the service sent it
+        std::string           proseToolResult;  // non-empty when the model wrote one call and its result as prose
+    };
+
+    // The extracted normalisation/merge step: it builds no payload, writes no log and executes nothing.
+    [[nodiscard]] NormalisedResponse NormaliseResponse(ModelResponse const& response,
+                                                      ToolsRuntimeContext const& toolContext,
+                                                      std::string_view sessionId,
+                                                      std::span<ToolDefinition const> tools);
+}
 
 class Session
 {
@@ -67,10 +95,12 @@ public:
     Session(Session&&);
     Session& operator=(Session&&);
 
-    PromptResult Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles = {});
+    // `streamedRequest` performs the request and `output` receives the prose the turn shows its user.
+    PromptResult Prompt(std::string_view prompt, std::span<PromptFile const> promptFiles, StreamedRequest const& streamedRequest, OutputSink const& output);
 
     // The id the session recorder assigned to this session: what a subagent is resumed and released by, and
-    // what names its transcript manifest.
+    // what names its transcript manifest. The returned reference is owned by the session and dangles once the
+    // session is destroyed, so a caller that outlives the session must copy it.
     [[nodiscard]] std::string const& Id() const;
 
     // Adds `extraTurns` on top of the configured turn budget, which is how a REPL user resumes a

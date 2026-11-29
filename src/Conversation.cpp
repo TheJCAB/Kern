@@ -37,7 +37,7 @@ ConversationMessage MakeAssistantToolCallsMessage(std::string_view content, std:
 }
 
 json BuildChatPayload(std::span<ConversationMessage const> const history,
-                      std::span<ConversationMessage const> const transientMessages,
+                      std::string_view const transientUserMessage,
                       ChatPayloadOptions const& options)
 {
     json::array_t messages{};
@@ -66,9 +66,9 @@ json BuildChatPayload(std::span<ConversationMessage const> const history,
     {
         appendMessage(message);
     }
-    for (auto const& message : transientMessages)
+    if (!transientUserMessage.empty())
     {
-        appendMessage(message);
+        appendMessage({ .role = "user", .content = std::string(transientUserMessage) });
     }
 
     // The decoding parameters are deliberately hard-coded: temperature, top_p and n are left at their defaults.

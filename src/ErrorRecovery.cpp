@@ -9,7 +9,7 @@
 void ErrorRecovery::OnProductiveTurn()
 {
     m_retries = 0;
-    m_messages.clear();
+    m_message.clear();
 }
 
 void ErrorRecovery::OnFailure(std::string_view diagnostic, std::size_t maxDiagnosticChars)
@@ -17,7 +17,7 @@ void ErrorRecovery::OnFailure(std::string_view diagnostic, std::size_t maxDiagno
     // A failed request leaves nothing behind, so the report describes only the request that failed immediately before
     // it: it replaces any earlier report rather than piling up across the consecutive failures.
     ++m_retries;
-    m_messages.clear();
+    m_message.clear();
     std::println("Model request failed; asking the model to try again (failure {}/{} of this turn)", m_retries, MaxRetries);
     std::string detail = OneLine(diagnostic, maxDiagnosticChars);
     if (detail.empty())
@@ -34,7 +34,7 @@ void ErrorRecovery::OnFailure(std::string_view diagnostic, std::size_t maxDiagno
     {
         // First failure: explain the situation plainly, and keep the model from spending this request re-planning.
         nudge = common
-              + "Keep any reasoning to a short paragraph and then act: make the tool call you were already about to make.";
+              + "Keep any reasoning to a short paragraph and then act: make the tool calls you were already about to make or return the response you were composing.";
     }
     else if (m_retries < MaxRetries)
     {
@@ -53,8 +53,5 @@ void ErrorRecovery::OnFailure(std::string_view diagnostic, std::size_t maxDiagno
               + ", and it is the last one this session will absorb: the next failure ends the session and discards the "
                 "work. Either make the single smallest possible tool call, or write your final response now.";
     }
-    m_messages.push_back({
-        .role    = "user",
-        .content = std::move(nudge),
-    });
+    m_message = std::move(nudge);
 }

@@ -3,7 +3,7 @@
 #include "Conversation.h"
 
 #include <string_view>
-#include <vector>
+#include <string>
 
 // Recovery policy for a response that stopped because it hit the output token limit: the model is shown its own
 // cut-off output and told to act, for a bounded number of retries, after which the session gives up.
@@ -17,7 +17,7 @@ public:
     static constexpr unsigned MaxRetries = 2;
 
     // Messages to append to the next request only; empty until the first cut-off and after a productive turn.
-    std::vector<ConversationMessage> const& Messages() const { return m_messages; }
+    std::string const& Message() const { return m_message; }
 
     // Retries used so far since the last productive turn.
     unsigned Retries() const { return m_retries; }
@@ -34,6 +34,6 @@ public:
     void OnCutOff(std::string_view reasoning, std::string_view content, unsigned maxTokens);
 
 private:
-    std::vector<ConversationMessage> m_messages;
-    unsigned                         m_retries = 0;
+    std::string m_message;
+    unsigned    m_retries = 0;
 };

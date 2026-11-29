@@ -1,4 +1,5 @@
 #include "BuildCommand.h"
+#include "ChatTransport.h"
 #include "CommandLine.h"
 #include "Credentials.h"
 #include "FileUtilities.h"
@@ -89,6 +90,19 @@ struct SessionSettings
     std::optional<BuildCommands> buildCommands;
 };
 
+// The transport every session of this process streams through: the one place that names the real one, so that no
+// session does and a test can supply a canned exchange instead.
+ChatTransport::Exchange SendStreamedRequest(Endpoint const& endpoint, json const& payload, LogFile& log)
+{
+    return ChatTransport::SendStreamedChatRequest(endpoint, payload, log);
+}
+
+// Where the prose a session shows its user goes: the terminal the harness was started from.
+void PrintSessionOutput(std::string_view text)
+{
+    std::print("{}", text);
+}
+
 // Owns the real session of one live subagent, so the registry can hold it and resume it without ever knowing
 // what a Session is. The session stays inside this object for as long as the subagent is live, which is what
 // keeps a stopped subagent's conversation, its record and its transcript available for the next call.
@@ -101,7 +115,7 @@ public:
 
     SubagentTurnOutcome Run(std::string_view prompt) override
     {
-        Session::PromptResult const result = m_session.Prompt(prompt);
+        Session::PromptResult const result = m_session.Prompt(prompt, {}, SendStreamedRequest, PrintSessionOutput);
         return SubagentTurnOutcome{
             .ok                 = result.ok,
             .errorCode          = result.errorCode,
@@ -721,7 +735,7 @@ int Run(CommandLineOptions const& options)
                 keepAwake.emplace();
                 Log(LogLevel::debug, "keep-awake: {}", keepAwake->IsActive() ? "engaged" : "unavailable");
             }
-            result = session.Prompt(command.text, staging.Take());
+            result = session.Prompt(command.text, staging.Take(), SendStreamedRequest, PrintSessionOutput);
         }
         catch (std::exception const& error)
         {

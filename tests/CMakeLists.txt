@@ -177,7 +177,6 @@ target_link_libraries(token_usage_tests PRIVATE TestUtilities nlohmann_json::nlo
 
 add_test(NAME token_usage_tests COMMAND token_usage_tests)
 
-
 add_executable(error_recovery_tests
     ErrorRecoveryTests.cpp
     ../src/ErrorRecovery.cpp
@@ -241,3 +240,31 @@ target_include_directories(subagent_session_tests PRIVATE ../src)
 target_link_libraries(subagent_session_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
 
 add_test(NAME subagent_session_tests COMMAND subagent_session_tests)
+
+add_executable(session_tests
+    SessionTests.cpp
+    ../src/Session.cpp
+    ../src/SessionId.cpp
+    ../src/SessionRecorder.cpp
+    ../src/FileUtilities.cpp
+    ../src/Logging.cpp
+    ../src/LogFile.cpp
+    ../src/RuntimePaths.cpp
+    ../src/TurnRecord.cpp
+    ../src/Conversation.cpp
+    ../src/ToolUtilities.cpp
+    ../src/ModelResponse.cpp
+    ../src/TokenUsage.cpp
+    ../src/TokenLimitRecovery.cpp
+    ../src/ErrorRecovery.cpp
+    ../src/StringUtilities.cpp
+    ../src/TurnLimitRecovery.cpp
+    ../src/XmlToolCallParser.cpp
+    ../src/Credentials.cpp
+    ../src/Endpoint.cpp
+)
+
+target_include_directories(session_tests PRIVATE ../src)
+target_link_libraries(session_tests PRIVATE TestUtilities nlohmann_json::nlohmann_json)
+
+add_test(NAME session_tests COMMAND session_tests)

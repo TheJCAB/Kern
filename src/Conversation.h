@@ -44,5 +44,5 @@ ConversationMessage MakePromptMessage(std::string_view prompt, std::span<PromptF
 // Builds the request body: `history` followed by `transientMessages`, which are shown to the model for this
 // request only and never become part of the conversation.
 json BuildChatPayload(std::span<ConversationMessage const> history,
-                      std::span<ConversationMessage const> transientMessages,
+                      std::string_view transientUserMessage,
                       ChatPayloadOptions const& options);

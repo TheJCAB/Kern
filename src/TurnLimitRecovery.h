@@ -3,7 +3,7 @@
 #include "Conversation.h"
 
 #include <string_view>
-#include <vector>
+#include <string>
 
 // The errorCode a session reports when it spends its whole turn budget: the work is not failed, it is paused,
 // because granting more turns resumes the very same conversation.
@@ -25,7 +25,7 @@ public:
     static constexpr unsigned DefaultGrantTurns = 20;
 
     // Messages to append to the next request only; empty until the budget runs out and after a report turn.
-    std::vector<ConversationMessage> const& Messages() const { return m_messages; }
+    std::string const& Message() const { return m_message; }
 
     // Extra turns granted beyond the configured budget and not yet spent: the session's turn cap is raised by
     // this much while a report is still owed.
@@ -41,6 +41,6 @@ public:
     void OnWrapUpTurn();
 
 private:
-    std::vector<ConversationMessage> m_messages;
-    unsigned                         m_pending = 0;
+    std::string m_message;
+    unsigned    m_pending = 0;
 };

@@ -7,7 +7,7 @@
 void TurnLimitRecovery::OnWrapUpTurn()
 {
     m_pending = 0;
-    m_messages.clear();
+    m_message.clear();
 }
 
 void TurnLimitRecovery::OfferWrapUp(unsigned const usedTurns, unsigned const maxTurns)
@@ -17,7 +17,7 @@ void TurnLimitRecovery::OfferWrapUp(unsigned const usedTurns, unsigned const max
     m_pending = WrapUpTurns;
     std::println("Turn budget of {} spent after {} turns; granting {} more turn for a final report",
         maxTurns, usedTurns, WrapUpTurns);
-    std::string instruction = "This is your last turn: you have used all " + std::to_string(maxTurns)
+    m_message = "This is your last turn: you have used all " + std::to_string(maxTurns)
                               + " turns this session is allowed, and " + std::to_string(usedTurns)
                               + " have been spent. No further tool call of yours will be executed."
                                 " Write your final response now, as a report of the work done so far:"
@@ -27,8 +27,4 @@ void TurnLimitRecovery::OfferWrapUp(unsigned const usedTurns, unsigned const max
                                 " already had."
                                 " A response that calls a tool, or that contains no such report, ends the session"
                                 " and discards the work above.";
-    m_messages.push_back({
-        .role    = "user",
-        .content = std::move(instruction),
-    });
 }

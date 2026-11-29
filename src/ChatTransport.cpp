@@ -172,7 +172,6 @@ Exchange SendStreamedChatRequest(Endpoint endpoint, json const& payload, LogFile
 
     for (auto&& [index, call] : toolCalls)
     {
-        output(std::format("Assembled tool call: {}({})\n", call.name, call.arguments));
         modelResponse.toolCalls.push_back(
             ToolCall{
                 .id        = call.id,

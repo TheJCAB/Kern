@@ -262,7 +262,7 @@ int main()
         ExpectEqual(toolCall.id, "call_1", "tool call id");
         ExpectEqual(toolCall.name, "get_weather", "tool call name");
         Expect(toolCall.arguments == json::parse(R"({"city":"Lima"})"), "arguments are the parsed JSON of the streamed fragments");
-        ExpectEqual(transport.output, std::string("\nAssembled tool call: get_weather({\"city\":\"Lima\"})\n"), "the sink reports the assembled call");
+        ExpectEqual(transport.output, std::string("\n"), "the sink reports nothing about the assembled call");
     }
 
     std::println("All tests passed!");

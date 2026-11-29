@@ -277,6 +277,7 @@ void TestUnknownToolYieldsAnErrorResult()
     Expect(result.errorCode.empty()                             , "the failure did not become an error code");
     Expect(result.errorCode != std::string("request_failed")    , "the failure never reached the request-failure path");
     ExpectEqual(transport.sentPayloads.size(), std::size_t{ 2 } , "exactly two requests were sent");
+    Expect(transcript.find("  error  ") != std::string::npos   , "a failed tool call is reported as an error");
 
     json const& messages = transport.sentPayloads.at(1).at("messages");
     bool        found    = false;

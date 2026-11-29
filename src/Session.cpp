@@ -464,7 +464,7 @@ struct Session::Pimpl
         m_conversationHistory.push_back(MakeAssistantToolCallsMessage(response.assistantContent, response.toolCalls));
         for (ToolCall const& toolCall : response.toolCalls)
         {
-            output(std::format("\ntool call [{}]> {}({})\n", toolCall.id, toolCall.name, OneLine(toolCall.arguments.dump(), 60)));
+            output(std::format("\n  call   {}\n", DescribeToolCall(toolCall.name, toolCall.arguments)));
             turnRecord.AddToolCall(json{ { "id", toolCall.id }, { "name", toolCall.name }, { "arguments", toolCall.arguments } });
             std::string toolResult;
             try
@@ -478,7 +478,8 @@ struct Session::Pimpl
                 toolResult = json{ { "error", error.what() } }.dump();
             }
             turnRecord.AddToolResult(toolCall.name, toolResult);
-            output(std::format("\ntool result [{}]> {} -> {}\n", toolCall.id, toolCall.name, OneLine(toolResult, 60)));
+            bool const callFailed = ToolResultError(toolResult).has_value();
+            output(std::format("  {} {}\n", callFailed ? "error " : "ok    ", DescribeToolResult(toolCall.name, toolResult)));
             m_conversationHistory.push_back(MakeToolResultMessage(toolCall.id, toolResult));
         }
         return { .outcome = TurnDispatch::Outcome::continueTurn };

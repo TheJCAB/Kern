@@ -1,13 +1,125 @@
-
 #include "ToolUtilities.h"
 
+#include "StringUtilities.h"
+
+#include <format>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 
 namespace {
     template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; }; // (1)
     template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;  
+
+    // Escapes only what would break the console line, and deliberately not the quotes: escaping them is exactly
+    // what made the old output unreadable.
+    std::string CollapseToLine(std::string const& text)
+    {
+        std::string copy = text;
+        ReplaceNewlinesIn(copy, "\\n");
+        ReplaceIn(copy, "\t", "\\t");
+        return copy;
+    }
+
+    // Cuts the text at the limit without ever splitting a UTF-8 character, and marks that it was cut.
+    std::string Truncated(std::string const& text, std::size_t limit)
+    {
+        if (text.size() <= limit)
+        {
+            return text;
+        }
+
+        std::size_t cut = limit;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+        {
+            --cut;
+        }
+        if (cut == 0)
+        {
+            return text.substr(0, limit) + "...";
+        }
+        return text.substr(0, cut) + "...";
+    }
+}
+
+std::optional<std::string> ToolResultError(std::string const& result)
+{
+    json const parsed = json::parse(result, nullptr, false);
+    if (!parsed.is_object())
+    {
+        return std::nullopt;
+    }
+
+    auto const it = parsed.find("error");
+    if (it == parsed.end())
+    {
+        return std::nullopt;
+    }
+
+    return it->is_string() ? it->get<std::string>() : it->dump();
+}
+
+std::string DescribeToolCall(std::string_view name, json const& arguments, std::size_t argumentLimit)
+{
+    if (arguments.is_discarded())
+    {
+        return std::format("{}(arguments could not be read)", name);
+    }
+
+    if (!arguments.is_object())
+    {
+        return std::format("{}({})", name, Truncated(CollapseToLine(arguments.dump()), argumentLimit));
+    }
+
+    if (arguments.empty())
+    {
+        return std::format("{}()", name);
+    }
+
+    std::string rendered;
+    for (auto const& [key, value] : arguments.items())
+    {
+        if (!rendered.empty())
+        {
+            rendered += ", ";
+        }
+        rendered += std::format("{}={}", key, value.is_string() ? CollapseToLine(value.get<std::string>()) : value.dump());
+    }
+    return std::format("{}({})", name, Truncated(rendered, argumentLimit));
+}
+
+std::string DescribeToolResult(std::string_view name, std::string const& result, std::size_t previewLimit)
+{
+    if (std::optional<std::string> const error = ToolResultError(result))
+    {
+        return std::format("{}: {}", name, Truncated(CollapseToLine(*error), previewLimit));
+    }
+
+    std::string  preview;
+    json const parsed = json::parse(result, nullptr, false);
+    if (parsed.is_string())
+    {
+        preview = CollapseToLine(parsed.get<std::string>());
+    }
+    else if (parsed.is_discarded())
+    {
+        preview = CollapseToLine(result);
+    }
+    else
+    {
+        preview = parsed.dump();
+    }
+
+    if (preview.empty())
+    {
+        return std::format("{} -> (no output)", name);
+    }
+    if (preview.size() > previewLimit)
+    {
+        return std::format("{} -> {} [{} bytes]", name, Truncated(preview, previewLimit), result.size());
+    }
+    return std::format("{} -> {}", name, preview);
 }
 
 std::vector<std::string> ParseExcludeArgument(json const& arguments)

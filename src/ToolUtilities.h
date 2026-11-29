@@ -157,3 +157,16 @@ std::vector<ToolCallDelta> ParseToolCallsDelta(json::array_t const& toolCalls);
 std::string CallTool(std::string_view const name, json const& arguments, ToolsRuntimeContext const&, std::string_view const parentSessionId, std::span<ToolDefinition const>);
 
 std::optional<std::string> ParseToolCall(std::string_view text, ToolsRuntimeContext const&, std::string_view const parentSessionId, std::span<ToolDefinition const>);
+
+// Read the error a tool reported, if it reported one: a failed call is a JSON object with an "error" member,
+// and every other result is a normal one.
+std::optional<std::string> ToolResultError(std::string const& result);
+
+// Return the single user-facing line describing a call and its arguments, without the status column, such as
+// "read_file_chunk(end_line=55, path=src/NetworkUtilities.cpp, start_line=14)". Long argument lists are cut
+// at `argumentLimit` characters.
+std::string DescribeToolCall(std::string_view name, json const& arguments, std::size_t argumentLimit = 100);
+
+// Return the single user-facing line describing what a call produced, without the status column: the value
+// itself when it is short, its size when it is not, and the message alone when the call failed.
+std::string DescribeToolResult(std::string_view name, std::string const& result, std::size_t previewLimit = 80);

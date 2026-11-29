@@ -13,15 +13,37 @@
 #include <stdexcept>
 #include <utility>
 
-HttpResult HttpGet(Endpoint const& endpoint)
+namespace
 {
-    if (!endpoint.apiKey.empty() && !endpoint.secure && !IsLoopbackHost(endpoint.host))
+    // Defense in depth: callers must have vetted the endpoint, but never send a key in cleartext to a remote host regardless.
+    void EnsureKeyIsNotSentInCleartext(Endpoint const& endpoint)
     {
-        throw std::runtime_error("Refusing to send an API key over an unencrypted connection");
+        if (!endpoint.apiKey.empty() && !endpoint.secure && !IsLoopbackHost(endpoint.host))
+        {
+            throw std::runtime_error("Refusing to send an API key over an unencrypted connection");
+        }
     }
 
-    std::string const hostForUrl = endpoint.host.find(':') != std::string::npos ? "[" + endpoint.host + "]" : endpoint.host;
-    httplib::Client cli(std::string(endpoint.secure ? "https://" : "http://") + hostForUrl + ":" + std::to_string(endpoint.port));
+    // The client base URL, with an IPv6 literal bracketed so the port separator stays unambiguous.
+    std::string BuildBaseUrl(Endpoint const& endpoint)
+    {
+        std::string const hostForUrl = endpoint.host.find(':') != std::string::npos ? "[" + endpoint.host + "]" : endpoint.host;
+        return std::string(endpoint.secure ? "https://" : "http://") + hostForUrl + ":" + std::to_string(endpoint.port);
+    }
+
+    // The [DONE] sentinel some APIs send as their last frame; it terminates the stream and is not an event.
+    bool IsStreamTerminator(std::string_view const event)
+    {
+        auto const donePos = event.find("[DONE]");
+        return donePos != std::string_view::npos && donePos <= 1;
+    }
+}
+
+HttpResult HttpGet(Endpoint const& endpoint)
+{
+    EnsureKeyIsNotSentInCleartext(endpoint);
+
+    httplib::Client cli(BuildBaseUrl(endpoint));
     cli.set_error_logger([](httplib::Error const error, httplib::Request const*)
     {
         Log(LogLevel::debug, "httplib error: {}", httplib::to_string(error));
@@ -69,14 +91,9 @@ HttpResult HttpGet(Endpoint const& endpoint)
 
 HttpResult HttpPost(Endpoint const& endpoint, std::string_view const payloadType, std::string_view const payload, std::function<void(std::string_view)> const& sseCallback)
 {
-    // Defense in depth: callers must have vetted the endpoint, but never send a key in cleartext to a remote host regardless.
-    if (!endpoint.apiKey.empty() && !endpoint.secure && !IsLoopbackHost(endpoint.host))
-    {
-        throw std::runtime_error("Refusing to send an API key over an unencrypted connection");
-    }
+    EnsureKeyIsNotSentInCleartext(endpoint);
 
-    std::string const hostForUrl = endpoint.host.find(':') != std::string::npos ? "[" + endpoint.host + "]" : endpoint.host;
-    httplib::Client cli(std::string(endpoint.secure ? "https://" : "http://") + hostForUrl + ":" + std::to_string(endpoint.port));
+    httplib::Client cli(BuildBaseUrl(endpoint));
     cli.set_decompress(false); // We ask for identity encoding; some servers echo "Content-Encoding: identity", which httplib would reject.
     cli.set_error_logger([](httplib::Error const error, httplib::Request const*)
     {
@@ -91,7 +108,6 @@ HttpResult HttpPost(Endpoint const& endpoint, std::string_view const payloadType
 
     std::string rawBody;
     std::string buffer;
-    std::string sseChunk;
     std::size_t eventCount = 0;
 
     Log(LogLevel::debug, "POST {}://{}:{}{} ({} bytes, API key: {})",
@@ -138,57 +154,16 @@ HttpResult HttpPost(Endpoint const& endpoint, std::string_view const payloadType
             rawBody.append(data, len);
             buffer.append(data, len);
 
-            size_t pos = 0;
+            auto batch = ParseSseFrames(buffer);
+            buffer = std::move(batch.remainder);
 
-            for (;;)
+            for (auto &event : batch.events)
             {
-                // Find next newline
-                size_t newline = buffer.find('\n', pos);
-                if (newline == std::string::npos)
-                {
-                    break; // incomplete line, wait for more chunks
-                }
-
-                auto line = std::string_view{ buffer.data() + pos, newline - pos };
-                pos = newline + 1;
-
-                // Trim CR
-                if (!line.empty() && line.back() == '\r')
-                {
-                    line = line.substr(0, line.size() - 1);
-                }
-
-                // Empty line = event boundary
-                if (line.empty())
-                {
-                    auto const donePos = sseChunk.find("[DONE]");
-                    if (donePos != sseChunk.npos && donePos <= 1)
-                    {
-                        sseChunk = {};
-                    }
-                    else if (!sseChunk.empty())
-                    {
-                        ++eventCount;
-                        Log(LogLevel::trace, "SSE event {}: {}", eventCount, sseChunk);
-                        sseCallback(std::exchange(sseChunk, {}));
-                    }
-                    continue;
-                }
-
-                // Parse SSE fields
-                auto starts_with = [](std::string_view s, std::string_view prefix) { return s.compare(0, prefix.size(), prefix) == 0; };
-                if (starts_with(line, "data:"))
-                {
-                    sseChunk += line.substr(5);
-                    sseChunk += "\n";
-                }
-                // We ignore these:
-                //else if (starts_with(line, "event:"))
-                //else if (starts_with(line, "id:"))
+                ++eventCount;
+                Log(LogLevel::trace, "SSE event {}: {}", eventCount, event);
+                sseCallback(event);
             }
 
-            // Remove processed part
-            buffer.erase(0, pos);
             return true; // continue streaming
         };
 
@@ -235,4 +210,52 @@ HttpResult HttpPost(Endpoint const& endpoint, std::string_view const payloadType
         }
     }
     return result;
+}
+
+SseFrameBatch ParseSseFrames(std::string_view const buffered)
+{
+    SseFrameBatch batch;
+    std::string event;
+    std::size_t frameStart = 0;
+    std::size_t pos = 0;
+
+    while (pos < buffered.size())
+    {
+        auto const newline = buffered.find('\n', pos);
+        if (newline == std::string_view::npos)
+        {
+            break; // incomplete line, wait for more bytes
+        }
+
+        auto line = buffered.substr(pos, newline - pos);
+        pos = newline + 1;
+
+        // Trim CR
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.remove_suffix(1);
+        }
+
+        // Empty line = event boundary
+        if (line.empty())
+        {
+            if (!event.empty() && !IsStreamTerminator(event))
+            {
+                batch.events.push_back(std::move(event));
+            }
+            event.clear();
+            frameStart = pos;
+            continue;
+        }
+
+        // Parse SSE fields: only "data:" carries payload, everything else (":...", "event:", "id:", "retry:") is ignored.
+        if (line.starts_with("data:"))
+        {
+            event += line.substr(5);
+            event += '\n';
+        }
+    }
+
+    batch.remainder = std::string{ buffered.substr(frameStart) };
+    return batch;
 }

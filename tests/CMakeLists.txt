@@ -187,3 +187,11 @@ add_executable(chat_transport_tests
 target_link_libraries(chat_transport_tests PRIVATE TestUtilities kern_core)
 
 add_test(NAME chat_transport_tests COMMAND chat_transport_tests)
+
+add_executable(network_utilities_tests
+    NetworkUtilitiesTests.cpp
+)
+
+target_link_libraries(network_utilities_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME network_utilities_tests COMMAND network_utilities_tests)

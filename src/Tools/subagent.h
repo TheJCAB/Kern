@@ -17,9 +17,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
-
-#include "build.h"
 
 namespace Tools::subagent
 {
@@ -88,8 +85,7 @@ struct SubagentSpec
     std::string_view                description;          // The role-specific opening of the tool description.
     std::string_view                promptFragment;       // Role-specific standing policy about when to use this subagent.
     std::string_view                systemPromptFileName; // The system prompt file under the runtime data directory.
-    std::span<ToolDefinition const> tools;                // The tools this role may always use.
-    bool                            offersBuildTool{};    // Append `build` when the workspace declares one.
+    std::span<ToolDefinition const> tools;                // The tools this role may use.
 };
 
 // `ToolDefinition` only holds `std::string_view`s, so text assembled at compile time has to live in static storage:
@@ -183,20 +179,11 @@ inline constexpr std::string_view ResultContract =
 // The tool templates below call this, and its body is at the end of the file so that the text and the parameters above read first.
 inline json RunSubagent(ToolsRuntimeContext const& context, std::string_view parentSessionId, std::string_view role, std::string_view systemPromptFileName, std::span<ToolDefinition const> tools, json const& arguments);
 
-// The shared body of every subagent tool: the role's own tool list, plus `build` when the workspace declares one.
+// The shared body of every subagent tool.
 template <SubagentSpec const& Spec>
 inline json ToolFunction(json const& arguments, ToolsRuntimeContext const& context, std::string_view const parentSessionId)
 {
-    std::vector<ToolDefinition> tools{ Spec.tools.begin(), Spec.tools.end() };
-
-    // `build` is offered only when the owners of the workspace have declared how to build it, and it is diagnostic
-    // for a role that cannot edit files.
-    if (Spec.offersBuildTool && context.buildCommands.has_value())
-    {
-        tools.push_back(build);
-    }
-
-    return RunSubagent(context, parentSessionId, Spec.name, Spec.systemPromptFileName, tools, arguments);
+    return RunSubagent(context, parentSessionId, Spec.name, Spec.systemPromptFileName, Spec.tools, arguments);
 }
 
 // One subagent tool, assembled entirely out of its role's data: the text is laid out in static storage first, because

@@ -109,11 +109,11 @@ struct Session::Pimpl
     }
 
     // Builds the inputs row; the user prompt is left empty because BeginSession fills it in.
-    static SessionInputs MakeRecorderInputs(Config const& config)
+    static SessionInputs MakeRecorderInputs(Config const& config, json const& toolDefinitions)
     {
         SessionInputs inputs;
         inputs.systemPrompt    = config.systemPrompt;
-        inputs.toolDefinitions = BuildPayloadToolDefinitions(config.tools);
+        inputs.toolDefinitions = toolDefinitions;
         return inputs;
     }
 
@@ -128,6 +128,7 @@ struct Session::Pimpl
         , m_toolContext       { std::move(config.toolContext)            }
         , m_modelName         { config.modelName                         }
         , m_tools             { config.tools.begin(), config.tools.end() }
+        , m_toolDefinitions    { BuildPayloadToolDefinitions(config.tools, m_toolContext) }
         , m_maxTokens         { config.maxTokens                         }
         , m_maxTurns          { config.maxTurns                         }
         , m_contextWindowTokens{ config.contextWindowTokens             }
@@ -135,7 +136,7 @@ struct Session::Pimpl
         , m_log               { MakeRecorderDirectory(config), MakeLogPrefix(config.identity) }
         , m_recorder          { config.identity,
                                 MakeRecorderProvenance(config),
-                                MakeRecorderInputs(config),
+                                MakeRecorderInputs(config, m_toolDefinitions),
                                 MakeRecorderDirectory(config),
                                 config.record                        }
     {
@@ -215,9 +216,9 @@ struct Session::Pimpl
         }
 
         return BuildChatPayload(m_conversationHistory, userMessage, {
-            .modelName = m_modelName,
-            .tools = m_tools,
-            .maxTokens = m_maxTokens,
+            .modelName       = m_modelName,
+            .toolDefinitions = m_toolDefinitions,
+            .maxTokens       = m_maxTokens,
         });
     }
 
@@ -661,6 +662,8 @@ struct Session::Pimpl
     ToolsRuntimeContext              m_toolContext;
     std::string                      m_modelName;
     std::vector<ToolDefinition>      m_tools;
+    // Built once here, so that every request of this session carries the same tool definitions.
+    json                             m_toolDefinitions;
     unsigned                         m_maxTokens = 0;
     unsigned                         m_maxTurns = 0;
     unsigned                         m_currentTurn = 0;

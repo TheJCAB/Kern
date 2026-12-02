@@ -166,11 +166,15 @@ std::vector<std::string> ParseExcludeArgument(json const& arguments)
     return exclude;
 }
 
-json BuildPayloadToolDefinitions(std::span<ToolDefinition const> const tools)
+json BuildPayloadToolDefinitions(std::span<ToolDefinition const> const tools, ToolsRuntimeContext const& context)
 {
     auto result = json::array();
     for (auto&& toolDef : tools)
     {
+        if (toolDef.isAvailable != nullptr && !toolDef.isAvailable(context))
+        {
+            continue;
+        }
         json toolJson = {
             { "name"       , toolDef.name        },
             { "description", toolDef.description },

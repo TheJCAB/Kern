@@ -192,6 +192,20 @@ consteval auto HistorianToolFragmentDuplication() -> std::array<bool, std::size(
     return repeats;
 }
 
+// The `build` entry of a role's tool list must carry the check that hides it where no build is declared.
+consteval auto OffersCheckedBuildTool(std::span<ToolDefinition const> const tools) -> bool
+{
+    for (ToolDefinition const& tool : tools)
+    {
+        if (tool.name == "build")
+        {
+            return tool.isAvailable != nullptr;
+        }
+    }
+
+    return false;
+}
+
 // The turn budget a subagent tool documents in its `turns` description ("Defaults to N") must be the budget the
 // runtime actually grants when a call names none, so the number is read out of the prose and compared with it.
 constexpr auto DocumentedDefaultTurnBudget(std::string_view const description) -> std::int64_t
@@ -419,6 +433,16 @@ int main()
         static_assert(AllNonEmpty(implementToolDescriptions), "every implement tool must have a description");
         static_assert(AllNonEmpty(historianToolNames), "every historian tool must have a name");
         static_assert(AllNonEmpty(historianToolDescriptions), "every historian tool must have a description");
+    }
+
+    std::println("the build tool a role offers is hidden where the workspace declares no build");
+    {
+        static_assert(OffersCheckedBuildTool(std::span<ToolDefinition const>{ Tools::implement::Tools }),
+                      "implement must offer build only where the workspace declares one");
+        static_assert(OffersCheckedBuildTool(std::span<ToolDefinition const>{ Tools::research::Tools }),
+                      "research must offer build only where the workspace declares one");
+        static_assert(!OffersCheckedBuildTool(std::span<ToolDefinition const>{ Tools::historian::Tools }),
+                      "historian must never be offered a build tool");
     }
 
     std::println("no tool repeats its prompt fragment in its own description");

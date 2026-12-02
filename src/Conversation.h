@@ -29,13 +29,14 @@ ConversationMessage MakeToolResultMessage(std::string toolCallId, std::string_vi
 // The assistant turn that requests tool calls, which must precede the results in the conversation.
 ConversationMessage MakeAssistantToolCallsMessage(std::string_view content, std::span<ToolCall const> toolCalls);
 
-// What a request needs besides the conversation: the model, its tool schema, the output cap and whether the
-// response is streamed.
+// What a request needs besides the conversation: the model, its already-built tool definitions, the output cap
+// and whether the response is streamed.
 struct ChatPayloadOptions
 {
-    std::string                     modelName{};
-    std::span<ToolDefinition const> tools    {};
-    unsigned                        maxTokens = 0; // 0 = send no limit
+    std::string modelName{};
+    // Built once per session, so that every request of that session carries the same tool prefix.
+    json        toolDefinitions{ json::array() };
+    unsigned    maxTokens = 0; // 0 = send no limit
 };
 
 json BuildPromptFilesJson(std::span<PromptFile const> promptFiles);

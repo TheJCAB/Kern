@@ -1,4 +1,5 @@
 #include "Conversation.h"
+#include "BuildCommand.h"
 #include "ToolUtilities.h"
 
 #include "TestUtilities.h"
@@ -35,6 +36,46 @@ constexpr ToolDefinition BuildDefinition
     .description    = "Run the build that the owners of this workspace declared, to check that your edits are correct.",
     .callTool       = NoOpArguments,
     .promptFragment = "Run the build once after a coherent set of edits.",
+};
+
+// Availability checks for the fixtures below, so the filter can be tested without a real workspace.
+bool AcceptsAnyWorkspace(ToolsRuntimeContext const&)
+{
+    return true;
+}
+
+bool RejectsAnyWorkspace(ToolsRuntimeContext const&)
+{
+    return false;
+}
+
+constexpr ToolDefinition AcceptingTool
+{
+    .name        = "accepting_tool",
+    .description = "A tool whose availability check accepts every workspace.",
+    .callTool    = NoOpArguments,
+    .isAvailable = AcceptsAnyWorkspace,
+};
+
+constexpr ToolDefinition RejectingTool
+{
+    .name        = "rejecting_tool",
+    .description = "A tool whose availability check rejects every workspace.",
+    .callTool    = NoOpArguments,
+    .isAvailable = RejectsAnyWorkspace,
+};
+
+bool WorkspaceDeclaresBuild(ToolsRuntimeContext const& context)
+{
+    return context.buildCommands.has_value();
+}
+
+constexpr ToolDefinition DeclaredBuildTool
+{
+    .name        = "declared_build",
+    .description = "A tool that exists only where the workspace declares a build.",
+    .callTool    = NoOpArguments,
+    .isAvailable = WorkspaceDeclaresBuild,
 };
 
 constexpr ToolParameter SampleToolRequiredParameters[]
@@ -134,7 +175,7 @@ int main()
         ConversationMessage history[]{
             message,
         };
-        json const payload = BuildChatPayload(history, {}, {});
+        json const payload = BuildChatPayload(history, {}, ChatPayloadOptions{});
         Expect(!payload.contains("prompt_files"),
             "prompt_files must not be emitted as a non-standard top-level request property");
         ExpectEqual(payload.at("messages").size(), std::size_t{ 1 },
@@ -147,7 +188,7 @@ int main()
 
     std::println("a tool definition nests name, description and parameters under the function key");
     {
-        json const definitions = BuildPayloadToolDefinitions(PayloadTools);
+        json const definitions = BuildPayloadToolDefinitions(PayloadTools, {});
 
         ExpectEqual(definitions.size(), std::size_t{ 2 }, "every tool in the list must produce one definition");
 
@@ -171,7 +212,7 @@ int main()
 
     std::println("a definition with no required parameter omits the required key");
     {
-        json const definitions = BuildPayloadToolDefinitions(OptionalOnlyTools);
+        json const definitions = BuildPayloadToolDefinitions(OptionalOnlyTools, {});
 
         json const& parameters = definitions.at(0).at("function").at("parameters");
 
@@ -188,7 +229,7 @@ int main()
 
     std::println("integer bounds are emitted as JSON numbers and fragments stay out of the payload");
     {
-        json const definitions = BuildPayloadToolDefinitions(PayloadTools);
+        json const definitions = BuildPayloadToolDefinitions(PayloadTools, {});
 
         json const& bounds = definitions.at(0).at("function").at("parameters").at("properties").at("end_line");
 
@@ -206,10 +247,40 @@ int main()
                "a prompt fragment is standing policy and must never reach the tool payload");
     }
 
+    std::println("a tool whose availability check rejects the workspace is left out of the payload");
+    {
+        std::vector<ToolDefinition> const tools{ SampleTool, RejectingTool, BareFirstTool, AcceptingTool };
+        ToolsRuntimeContext const         toolContext{};
+
+        json const definitions = BuildPayloadToolDefinitions(tools, toolContext);
+
+        ExpectEqual(definitions.size(), std::size_t{ 3 }, "only the available tools must be sent");
+
+        std::string const firstName  = definitions.at(0).at("function").at("name").get<std::string>();
+        std::string const secondName = definitions.at(1).at("function").at("name").get<std::string>();
+        std::string const thirdName  = definitions.at(2).at("function").at("name").get<std::string>();
+
+        ExpectEqual(firstName, std::string{ SampleTool.name }, "a tool without a check must stay, in tool order");
+        ExpectEqual(secondName, std::string{ BareFirstTool.name }, "an accepting tool must stay, in tool order");
+        ExpectEqual(thirdName, std::string{ AcceptingTool.name }, "the last available tool must keep its place");
+
+        Expect(BuildPayloadToolDefinitions(tools, toolContext).dump().find(RejectingTool.name) == std::string::npos,
+               "a rejected tool must not appear anywhere in the payload");
+
+        ToolsRuntimeContext const withoutBuild{};
+        ToolsRuntimeContext const withBuild{ .buildCommands = BuildCommands{} };
+        std::vector<ToolDefinition> const declaredTools{ DeclaredBuildTool };
+
+        ExpectEqual(BuildPayloadToolDefinitions(declaredTools, withoutBuild).size(), std::size_t{ 0 },
+                    "a tool whose workspace declares no build must be left out");
+        ExpectEqual(BuildPayloadToolDefinitions(declaredTools, withBuild).size(), std::size_t{ 1 },
+                    "a tool whose workspace declares a build must be sent");
+    }
+
     std::println("fragments are built from the final tool list including a pushed build tool");
     {
-        // The real push of `build` happens inside the research and implement tool functions, once the workspace
-        // declares a build, so its shape is mirrored here instead of being reached from a test.
+        // `build` is appended to the shared tools here rather than declared in `BaseTools`, because this test needs
+        // its fragment and its payload entry to be attributable to it alone.
         std::vector<ToolDefinition> tools{ std::begin(BaseTools), std::end(BaseTools) };
         tools.push_back(BuildDefinition);
 
@@ -218,7 +289,7 @@ int main()
 
         ExpectEqual(fragments, expected, "a pushed build tool must contribute its fragment as one paragraph");
 
-        json const definitions = BuildPayloadToolDefinitions(tools);
+        json const definitions = BuildPayloadToolDefinitions(tools, {});
         bool       foundBuild  = false;
 
         for (json const& definition : definitions)

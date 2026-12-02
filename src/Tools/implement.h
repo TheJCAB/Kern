@@ -11,6 +11,7 @@
 #include "write_file.h"
 #include "delete_file.h"
 #include "note.h"
+#include "build.h"
 
 #include <iterator>
 #include <string>
@@ -20,9 +21,7 @@
 namespace Tools::implement
 {
 
-// The tools that the implementer may always use. `build` is added on top of this list only
-// when the workspace declares a build, which `Spec` asks for below; this tool is never handed
-// to the orchestrator or to any other subagent.
+// The tools this role may use.
 constexpr ToolDefinition Tools[] =
 {
     read_file_chunk,
@@ -30,6 +29,7 @@ constexpr ToolDefinition Tools[] =
     write_file,
     delete_file,
     note,
+    build,
 };
 
 // The role, as pure data: the only thing this header adds to the generic subagent tool.
@@ -50,7 +50,6 @@ inline constexpr subagent::SubagentSpec Spec
                             "by resuming its session, not by delegating the remainder again.",
     .systemPromptFileName = "ImplementSystemPrompt.txt",
     .tools                = Tools,
-    .offersBuildTool      = true,
 };
 
 using Tool = subagent::SubagentTool<Spec>;

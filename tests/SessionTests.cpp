@@ -151,8 +151,7 @@ void TestTwoToolCallsNormalise()
         },
     };
 
-    ToolsRuntimeContext const               toolContext{};
-    SessionDetail::NormalisedResponse const normalised = SessionDetail::NormaliseResponse(input, toolContext, "test", {});
+    SessionDetail::NormalisedResponse const normalised = SessionDetail::NormaliseResponse(input, {}, "test", {});
     ExpectEqual(normalised.toolCalls.size(), std::size_t{ 2 }                   , "both calls survive normalisation");
     ExpectEqual(normalised.toolCalls.at(0).id, std::string("call-a")            , "the first id is preserved");
     ExpectEqual(normalised.toolCalls.at(0).name, std::string("read_file_chunk") , "the first name is preserved");

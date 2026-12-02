@@ -9,6 +9,7 @@
 #include "read_file_chunk.h"
 #include "browse.h"
 #include "note.h"
+#include "build.h"
 
 #include <iterator>
 #include <string>
@@ -18,8 +19,7 @@
 namespace Tools::research
 {
 
-// The tools that the researcher may always use. `build` is added on top of this list only when
-// the workspace declares a build, which `Spec` asks for below; the orchestrator never gets `build`.
+// The tools this role may use.
 constexpr ToolDefinition Tools[] =
 {
     glob,
@@ -27,6 +27,7 @@ constexpr ToolDefinition Tools[] =
     read_file_chunk,
     note,
     browse::browse,
+    build,
 };
 
 // The role, as pure data: the only thing this header adds to the generic subagent tool.
@@ -43,7 +44,6 @@ inline constexpr subagent::SubagentSpec Spec
                             "or acted on without asking again.",
     .systemPromptFileName = "ResearchSystemPrompt.txt",
     .tools                = Tools,
-    .offersBuildTool      = true,
 };
 
 using Tool = subagent::SubagentTool<Spec>;

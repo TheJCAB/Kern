@@ -80,7 +80,7 @@ json BuildChatPayload(std::span<ConversationMessage const> const history,
     // of every payload. Until then usage is reported only when a service volunteers it, which Runware already does in its
     // streamed chunks.
     json result{
-        { "tools", BuildPayloadToolDefinitions(options.tools) },
+        { "tools", options.toolDefinitions },
         { "stream", true },
         //{ "temperature", 0.7 },
         //{ "top_p", 1.0 },

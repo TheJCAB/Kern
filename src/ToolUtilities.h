@@ -72,13 +72,13 @@ using ReleaseSubagentSessionsFunction = std::size_t(std::string_view sessionId);
 
 struct ToolsRuntimeContext
 {
-    std::function<CreateNewSessionFunction>        createNewSession;
-    std::function<ReleaseSubagentSessionsFunction> releaseSubagentSessions;
-    ValidatedFileSystem                            fs;
+    std::function<CreateNewSessionFunction>        createNewSession{};
+    std::function<ReleaseSubagentSessionsFunction> releaseSubagentSessions{};
+    ValidatedFileSystem                            fs{};
 
     // The build the workspace owners declared, if any. Tools that are only available when a
     // workspace declares a build must test this member before using it.
-    std::optional<BuildCommands>                   buildCommands;
+    std::optional<BuildCommands>                   buildCommands{};
 
     // Bare directory names that the search tools ignore below their root_dir, never at it.
     std::vector<std::string>                       ignoredDirectories{};
@@ -96,6 +96,9 @@ struct ToolsRuntimeContext
 //   or an error message if the parameters are found to be incorrect.
 // It may throw an exception if the tool fails even though the call was correctly formed.
 using ToolCallable = json(json const& arguments, ToolsRuntimeContext const&, std::string_view const parentSessionId);
+
+// Whether a tool exists in the workspace a session runs in; asked once, when that session builds its definitions.
+using ToolAvailability = bool(ToolsRuntimeContext const&);
 
 // A tool argument was present but unusable; tools report this as errorCode "invalid_argument".
 struct ToolArgumentError : std::runtime_error
@@ -118,6 +121,8 @@ struct ToolDefinition
     // Standing policy about this tool's place in the workflow, appended to the system prompt when the tool
     // is active; call mechanics belong in description instead, and an empty value contributes nothing.
     std::string_view               promptFragment{};
+    // Empty means the tool is always available.
+    ToolAvailability* isAvailable = {};
 };
 
 struct ToolCall
@@ -144,7 +149,8 @@ struct ToolCallDelta
     std::string arguments;
 };
 
-json BuildPayloadToolDefinitions(std::span<ToolDefinition const>);
+// The tool definitions of a request payload, without the tools this workspace does not have.
+json BuildPayloadToolDefinitions(std::span<ToolDefinition const> tools, ToolsRuntimeContext const& context);
 
 // Joins the prompt fragment of every tool that has one, in tool order, so the session prompt can be
 // assembled once when the session starts. Returns an empty string when no tool has a fragment.

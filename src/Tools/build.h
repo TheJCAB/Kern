@@ -180,6 +180,12 @@ inline json BuildTool(json const& /*arguments*/, ToolsRuntimeContext const& cont
     }
 }
 
+// Only a workspace that declares a build has this tool.
+inline bool IsBuildAvailable(ToolsRuntimeContext const& context)
+{
+    return context.buildCommands.has_value();
+}
+
 constexpr ToolDefinition build
 {
     .name               = "build",
@@ -190,4 +196,5 @@ constexpr ToolDefinition build
                           "The result names the command that was actually run, so read 'command' to see exactly what the workspace declared for your platform. "
                           "Call it once after a coherent set of edits, not after every single edit, and never call it again in a loop hoping for a different answer.",
     .callTool           = BuildTool,
+    .isAvailable        = IsBuildAvailable,
 };

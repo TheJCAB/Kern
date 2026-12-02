@@ -94,12 +94,14 @@ std::wstring Utf8ToWide(std::string const& text)
     int const sourceLength = static_cast<int>(text.size());
     int const size = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), sourceLength, nullptr, 0);
     if (size <= 0)
-        throw std::runtime_error("Failed to convert a command argument to UTF-16");
+        throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(),
+                                "Failed to convert a command argument to UTF-16");
 
     std::wstring wide(static_cast<std::size_t>(size), L'\0');
     int const converted = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), sourceLength, wide.data(), size);
     if (converted <= 0)
-        throw std::runtime_error("Failed to convert a command argument to UTF-16");
+        throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(),
+                                "Failed to convert a command argument to UTF-16");
 
     return wide;
 }
@@ -169,20 +171,23 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
     HANDLE readHandle  = nullptr;
     HANDLE writeHandle = nullptr;
     if (::CreatePipe(&readHandle, &writeHandle, &pipeAttributes, 0) == 0)
-        throw std::runtime_error("Failed to create a pipe for the build command");
+        throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(),
+                                "Failed to create a pipe for the build command");
 
     if (::SetHandleInformation(writeHandle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0)
     {
+        int const error = static_cast<int>(::GetLastError());
         ::CloseHandle(readHandle);
         ::CloseHandle(writeHandle);
-        throw std::runtime_error("Failed to configure the build command pipe");
+        throw std::system_error(error, std::system_category(), "Failed to configure the build command pipe");
     }
 
     if (::SetHandleInformation(readHandle, HANDLE_FLAG_INHERIT, 0) == 0)
     {
+        int const error = static_cast<int>(::GetLastError());
         ::CloseHandle(readHandle);
         ::CloseHandle(writeHandle);
-        throw std::runtime_error("Failed to configure the build command pipe");
+        throw std::system_error(error, std::system_category(), "Failed to configure the build command pipe");
     }
 
     STARTUPINFOW startupInfo{};
@@ -204,6 +209,7 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
                                           workingDirectoryText.empty() ? nullptr : workingDirectoryBuffer.data(),
                                           &startupInfo,
                                           &processInfo);
+    int const createError = static_cast<int>(::GetLastError());
 
     // The child owns the write end from here on; the parent must never keep it open, otherwise
     // the read end would never report EOF. This is its single CloseHandle on every path.
@@ -212,7 +218,7 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
     if (created == 0)
     {
         ::CloseHandle(readHandle);
-        throw std::runtime_error("Failed to start the build command");
+        throw std::system_error(createError, std::system_category(), "Failed to start the build command");
     }
 
     CapturedOutput captured;
@@ -292,14 +298,16 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
 
     int outputPipe[2];
     if (::pipe(outputPipe) != 0)
-        throw std::runtime_error("Failed to create a pipe for the build command");
+        throw std::system_error(errno, std::generic_category(),
+                                "Failed to create a pipe for the build command");
 
     pid_t const pid = ::fork();
     if (pid < 0)
     {
+        int const error = errno;
         ::close(outputPipe[0]);
         ::close(outputPipe[1]);
-        throw std::runtime_error("Failed to start the build command");
+        throw std::system_error(error, std::generic_category(), "Failed to start the build command");
     }
 
     if (pid == 0)

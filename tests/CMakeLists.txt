@@ -195,3 +195,11 @@ add_executable(network_utilities_tests
 target_link_libraries(network_utilities_tests PRIVATE TestUtilities kern_core)
 
 add_test(NAME network_utilities_tests COMMAND network_utilities_tests)
+
+add_executable(run_process_tests
+    RunProcessTests.cpp
+)
+
+target_link_libraries(run_process_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME run_process_tests COMMAND run_process_tests)

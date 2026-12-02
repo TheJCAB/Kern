@@ -22,7 +22,7 @@ struct ProcessResult
 // never through a shell, and captures the combined stdout and stderr.
 // The program is looked up in PATH when `executable` is not a path.
 // `workingDirectory` empty means: inherit the current directory.
-// Throws std::runtime_error if the process cannot be started.
+// Throws std::system_error, carrying the OS error code, if the process cannot be started.
 ProcessResult RunProcess(std::filesystem::path const& executable,
                          std::vector<std::string> const& arguments,
                          std::filesystem::path const& workingDirectory,

@@ -7,6 +7,7 @@
 #include "glob.h"
 #include "grep.h"
 #include "read_file_chunk.h"
+#include "browse.h"
 #include "build.h"
 #include "note.h"
 
@@ -26,6 +27,7 @@ constexpr ToolDefinition Tools[] =
     grep,
     read_file_chunk,
     note,
+    browse::browse,
 };
 
 inline json ToolFunction(json const& arguments, ToolsRuntimeContext const& context, std::string_view const parentSessionId)

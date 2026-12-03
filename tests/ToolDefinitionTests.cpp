@@ -206,6 +206,19 @@ consteval auto OffersCheckedBuildTool(std::span<ToolDefinition const> const tool
     return false;
 }
 
+consteval auto OffersLuaTool(std::span<ToolDefinition const> const tools) -> bool
+{
+    for (ToolDefinition const& tool : tools)
+    {
+        if (tool.name == "lua")
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // The turn budget a subagent tool documents in its `turns` description ("Defaults to N") must be the budget the
 // runtime actually grants when a call names none, so the number is read out of the prose and compared with it.
 constexpr auto DocumentedDefaultTurnBudget(std::string_view const description) -> std::int64_t
@@ -443,6 +456,15 @@ int main()
                       "research must offer build only where the workspace declares one");
         static_assert(!OffersCheckedBuildTool(std::span<ToolDefinition const>{ Tools::historian::Tools }),
                       "historian must never be offered a build tool");
+    }
+    std::println("the lua tool belongs to the research and implement roles only");
+    {
+        static_assert(OffersLuaTool(std::span<ToolDefinition const>{ Tools::research::Tools }),
+                      "the research role must offer the lua tool");
+        static_assert(OffersLuaTool(std::span<ToolDefinition const>{ Tools::implement::Tools }),
+                      "the implement role must offer the lua tool");
+        static_assert(!OffersLuaTool(std::span<ToolDefinition const>{ Tools::historian::Tools }),
+                      "the historian role must not be offered the lua tool");
     }
 
     std::println("no tool repeats its prompt fragment in its own description");

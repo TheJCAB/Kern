@@ -11,6 +11,7 @@
 #include "write_file.h"
 #include "delete_file.h"
 #include "note.h"
+#include "lua.h"
 #include "build.h"
 #include "compact.h"
 
@@ -31,6 +32,7 @@ constexpr ToolDefinition Tools[] =
     delete_file,
     note,
     compact,
+    lua,
     build,
 };
 

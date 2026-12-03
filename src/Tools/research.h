@@ -9,6 +9,7 @@
 #include "read_file_chunk.h"
 #include "browse.h"
 #include "note.h"
+#include "lua.h"
 #include "build.h"
 #include "compact.h"
 
@@ -29,6 +30,7 @@ constexpr ToolDefinition Tools[] =
     note,
     compact,
     browse::browse,
+    lua,
     build,
 };
 

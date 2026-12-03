@@ -4,16 +4,21 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-project(kern LANGUAGES CXX)
+project(kern LANGUAGES CXX C)
 
 enable_testing()
 
 include(GNUInstallDirs)
 
+# Kern's own code is held to warnings-as-errors. This is deliberately NOT add_compile_options: that is directory
+# scoped, so it would also land on third-party targets compiled in this directory (lua_engine), whose /W0 /WX-
+# cannot remove it and instead produces a D9025 "overriding" warning for every one of their source files. The
+# policy is applied instead as a PUBLIC usage requirement on the library targets Kern owns, so it reaches their
+# own sources and every consumer of them, and reaches no third-party target.
 if(MSVC)
-    add_compile_options(/W4 /WX)
+    set(KERN_WARNING_OPTIONS /W4 /WX)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|AppleClang")
-    add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+    set(KERN_WARNING_OPTIONS -Wall -Wextra -Wpedantic -Werror)
 endif()
 
 # download CPM.cmake
@@ -30,6 +35,35 @@ CPMAddPackage(URI "gh:nlohmann/json@3.12.0" OPTIONS "JSON_BuildTests OFF")
 # HTTPS is mandatory: API keys must never travel over unencrypted connections to remote services.
 CPMAddPackage(NAME httplib GITHUB_REPOSITORY yhirose/cpp-httplib VERSION 0.51.0 OPTIONS "HTTPLIB_REQUIRE_OPENSSL ON" "HTTPLIB_INSTALL OFF")
 
+CPMAddPackage(
+    NAME lua
+    URL https://www.lua.org/ftp/lua-5.5.1.tar.gz
+    URL_HASH SHA256=1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce
+    DOWNLOAD_ONLY YES
+)
+
+if(NOT TARGET lua_engine)
+    # A glob is acceptable here and only here: the file set differs between Lua releases, and the tree is third party.
+    file(GLOB lua_engine_sources CONFIGURE_DEPENDS ${lua_SOURCE_DIR}/src/*.c)
+    list(REMOVE_ITEM lua_engine_sources
+         ${lua_SOURCE_DIR}/src/lua.c
+         ${lua_SOURCE_DIR}/src/luac.c
+         ${lua_SOURCE_DIR}/src/onelua.c
+         ${lua_SOURCE_DIR}/src/ltests.c)
+
+    add_library(lua_engine STATIC ${lua_engine_sources})
+
+    target_include_directories(lua_engine SYSTEM PUBLIC ${lua_SOURCE_DIR}/src)
+
+    # Third-party code must not be held to this workspace's warnings-as-errors policy.
+    if(MSVC)
+        target_compile_options(lua_engine PRIVATE /W0 /WX-)
+    else()
+        target_compile_options(lua_engine PRIVATE -w -Wno-error)
+    endif()
+
+endif()
+
 # Everything the program does lives in this static library, so that the tests link the same translation units
 # instead of compiling them a second time.
 add_library(kern_core STATIC
@@ -40,6 +74,7 @@ add_library(kern_core STATIC
     src/FileUtilities.cpp       src/FileUtilities.h
     src/FileValidation.cpp      src/FileValidation.h
     src/Logging.cpp             src/Logging.h
+    src/LuaRuntime.cpp          src/LuaRuntime.h
     src/NetworkUtilities.cpp    src/NetworkUtilities.h
     src/PromptCommand.cpp       src/PromptCommand.h
     src/PromptFileStaging.cpp   src/PromptFileStaging.h
@@ -73,6 +108,7 @@ add_library(kern_core STATIC
     src/Tools/grep.h
     src/Tools/historian.h
     src/Tools/implement.h
+    src/Tools/lua.h
     src/Tools/note.h
     src/Tools/read_file_chunk.h
     src/Tools/research.h
@@ -81,9 +117,11 @@ add_library(kern_core STATIC
 
 target_compile_features(kern_core PUBLIC cxx_std_23)
 
+target_compile_options(kern_core PUBLIC ${KERN_WARNING_OPTIONS})
+
 target_include_directories(kern_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
-target_link_libraries(kern_core PUBLIC nlohmann_json::nlohmann_json httplib::httplib)
+target_link_libraries(kern_core PUBLIC nlohmann_json::nlohmann_json httplib::httplib lua_engine)
 
 # Where the installed program keeps its runtime data (system prompts), under the install prefix.
 set(KERN_INSTALL_DATA_SUBDIRECTORY ${CMAKE_INSTALL_DATADIR}/kern/data)

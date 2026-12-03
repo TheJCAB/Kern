@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.30 FATAL_ERROR)
 add_library(TestUtilities STATIC
     TestUtilities.cpp
 )
+target_compile_options(TestUtilities PUBLIC ${KERN_WARNING_OPTIONS})
 
 add_executable(string_utils_tests
     StringUtilitiesTests.cpp
@@ -203,3 +204,19 @@ add_executable(run_process_tests
 target_link_libraries(run_process_tests PRIVATE TestUtilities kern_core)
 
 add_test(NAME run_process_tests COMMAND run_process_tests)
+
+add_executable(lua_runtime_tests
+    LuaRuntimeTests.cpp
+)
+
+target_link_libraries(lua_runtime_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME lua_runtime_tests COMMAND lua_runtime_tests)
+
+add_executable(lua_tool_tests
+    LuaToolTests.cpp
+)
+
+target_link_libraries(lua_tool_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME lua_tool_tests COMMAND lua_tool_tests)

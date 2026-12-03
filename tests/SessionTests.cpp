@@ -11,6 +11,8 @@
 #include "TurnLimitRecovery.h"
 #include "TurnLimitRecovery.h"
 #include "XmlToolCallParser.h"
+#include "Tools/compact.h"
+#include "Tools/note.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -101,6 +103,64 @@ struct ScriptedTransport
         };
     }
 };
+
+// The two tools the compaction test drives: one whose result is meant to be forgotten, and the eraser itself.
+constexpr ToolDefinition CompactionTools[] =
+{
+    note,
+    compact,
+};
+
+// Whether a request payload carries the result that answered the tool call with this id.
+bool HasToolResultFor(json const& payload, std::string_view const callId)
+{
+    for (json const& message : payload.at("messages"))
+    {
+        if (message.contains("tool_call_id") && message.at("tool_call_id").get<std::string>() == callId)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether any tool message of a request payload still carries this text.
+bool HasToolContent(json const& payload, std::string_view const text)
+{
+    for (json const& message : payload.at("messages"))
+    {
+        if (message.at("role").get<std::string>() != "tool")
+        {
+            continue;
+        }
+        if (message.at("content").get<std::string>().find(text) != std::string::npos)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The JSON a tool result carries beneath the [tool_call_id: ...] header line that names the call it answers.
+json ToolResultJsonFor(json const& payload, std::string_view const callId)
+{
+    for (json const& message : payload.at("messages"))
+    {
+        if (message.at("role").get<std::string>() != "tool" || message.value("tool_call_id", std::string{}) != callId)
+        {
+            continue;
+        }
+
+        std::string const content = message.at("content").get<std::string>();
+        std::size_t const header  = content.find('\n');
+        if (header == std::string::npos)
+        {
+            return json::object();
+        }
+        return json::parse(content.substr(header + 1));
+    }
+    return json::object();
+}
 
 void TestSingleTurnAppendsUserThenAssistant()
 {
@@ -376,6 +436,72 @@ void TestMalformedToolCallYieldsAnErrorResult()
     Expect(found, "the second request carries the malformed call as an error tool result");
 }
 
+void TestCompactionErasesAFinishedCallAndItsResult()
+{
+    std::println("Test the compact tool erases a finished call and its result and leaves the turn in flight alone");
+
+    ScriptedTransport transport;
+    transport.Answer(ModelResponse{
+        .reason    = ResponseFinishReason::tool_calls,
+        .toolCalls = { ToolCall{ .id = "call_a", .name = "note", .arguments = json{ { "text", "kept thought" } } } },
+    });
+    transport.Answer(ModelResponse{
+        .reason    = ResponseFinishReason::tool_calls,
+        .toolCalls = { ToolCall{ .id = "call_b", .name = "compact", .arguments = json{ { "callIds", json::array({ "call_a" }) } } } },
+    });
+    transport.Answer(ModelResponse{ .reason = ResponseFinishReason::stop, .content = "done" });
+
+    std::string           transcript;
+    StreamedRequest const streamedRequest = transport.Make();
+    OutputSink const      output          = [&transcript](std::string_view text) { transcript += text; };
+
+    TestSession testSession = MakeTestSession(CreateTempDirectory("kern_session_"), CompactionTools);
+
+    Session::PromptResult const result = testSession.session.Prompt("use a tool", {}, streamedRequest, output);
+    Expect(result.ok                                                                          , "the prompt succeeded");
+    ExpectEqual(transport.sentPayloads.size(), std::size_t{ 3 }                               , "exactly three requests were sent");
+
+    Expect(HasToolResultFor(transport.sentPayloads.at(1), "call_a")                            , "the second request still carries the result that answered call_a");
+    Expect(!HasToolResultFor(transport.sentPayloads.at(2), "call_a")                            , "the third request no longer carries the result that answered call_a");
+    Expect(!HasToolContent(transport.sentPayloads.at(2), "kept thought")                        , "no tool message of the third request carries the removed note");
+    Expect(HasToolResultFor(transport.sentPayloads.at(2), "call_b")                             , "the third request still carries the result of the compact call of the turn in flight");
+}
+// A tool result names the call that produced it, so the model can copy an id into compact, and a compact request that
+// erases nothing is an error rather than a success.
+void TestToolResultsNameTheirCallIdAndCompactionErasesNothingInError()
+{
+    std::println("Test a tool result names its call id and the compact tool refuses a request that removes nothing");
+
+    ScriptedTransport transport;
+    transport.Answer(ModelResponse{
+        .reason    = ResponseFinishReason::tool_calls,
+        .toolCalls = { ToolCall{ .id = "call_a", .name = "note", .arguments = json{ { "text", "kept thought" } } } },
+    });
+    transport.Answer(ModelResponse{
+        .reason    = ResponseFinishReason::tool_calls,
+        .toolCalls = { ToolCall{ .id = "call_b", .name = "compact", .arguments = json{ { "callIds", json::array({ "call_missing" }) } } } },
+    });
+    transport.Answer(ModelResponse{ .reason = ResponseFinishReason::stop, .content = "done" });
+
+    std::string           transcript;
+    StreamedRequest const streamedRequest = transport.Make();
+    OutputSink const      output          = [&transcript](std::string_view text) { transcript += text; };
+
+    TestSession testSession = MakeTestSession(CreateTempDirectory("kern_session_"), CompactionTools);
+
+    Session::PromptResult const result = testSession.session.Prompt("use a tool", {}, streamedRequest, output);
+    Expect(result.ok                                                                          , "the prompt succeeded");
+    ExpectEqual(transport.sentPayloads.size(), std::size_t{ 3 }                               , "exactly three requests were sent");
+
+    // Change 1: the id of the call that produced a result is readable in the content of that result.
+    Expect(HasToolContent(transport.sentPayloads.at(1), "call_a")                             , "the result of call_a names the id of the call that produced it");
+
+    // Change 3: a request that erased nothing must not report success.
+    json const compactResult = ToolResultJsonFor(transport.sentPayloads.at(2), "call_b");
+    Expect(!compactResult.value("ok", true)                                                   , "the compact tool reports that it did not succeed");
+    ExpectEqual(compactResult.value("errorCode", std::string{})
+              , std::string{ "nothing_removed" }                                              , "the compact tool reports the nothing_removed error code");
+}
 
 void TestTerminalFinishReasonEndsTheLoop()
 {
@@ -931,6 +1057,8 @@ int main()
         TestXmlToolCallParsesJsonBodies();
         TestUnknownToolYieldsAnErrorResult();
         TestMalformedToolCallYieldsAnErrorResult();
+        TestCompactionErasesAFinishedCallAndItsResult();
+        TestToolResultsNameTheirCallIdAndCompactionErasesNothingInError();
         TestTerminalFinishReasonEndsTheLoop();
         TestSpentBudgetEntersTheWrapUpLoop();
         TestRequestFailureIsRetriedAndTheTurnRecovers();

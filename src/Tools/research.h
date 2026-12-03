@@ -10,6 +10,7 @@
 #include "browse.h"
 #include "note.h"
 #include "build.h"
+#include "compact.h"
 
 #include <iterator>
 #include <string>
@@ -26,6 +27,7 @@ constexpr ToolDefinition Tools[] =
     grep,
     read_file_chunk,
     note,
+    compact,
     browse::browse,
     build,
 };

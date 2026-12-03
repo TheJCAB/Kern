@@ -65,6 +65,7 @@ add_library(kern_core STATIC
     src/TurnRecord.cpp          src/TurnRecord.h
 
     src/Tools/build.h
+    src/Tools/compact.h
     src/Tools/delete_file.h
     src/Tools/edit_file_lines.h
     src/Tools/git.h

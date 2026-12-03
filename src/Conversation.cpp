@@ -1,12 +1,18 @@
 #include "Conversation.h"
 
+#include <format>
 #include <utility>
 
+// The call id is named in the content as well as in the envelope field: the envelope field is never rendered as text,
+// so without this header the model cannot read back the id of the call a result answers, and the compact tool needs
+// ids it can copy verbatim.
 ConversationMessage MakeToolResultMessage(std::string toolCallId, std::string_view result)
 {
+    std::string content = std::format("[tool_call_id: {}]\n{}", toolCallId, result);
+
     return ConversationMessage{
         .role       = "tool",
-        .content    = std::string(result),
+        .content    = std::move(content),
         .toolCallId = std::move(toolCallId),
     };
 }

@@ -6,6 +6,7 @@
 
 #include "git.h"
 #include "glob.h"
+#include "compact.h"
 
 #include <string>
 #include <string_view>
@@ -13,11 +14,13 @@
 namespace Tools::historian
 {
 
-// The historian gets exactly these two tools: it can neither edit files nor modify the repository.
+// The historian gets exactly these three tools: it can neither edit files nor modify the repository, and compacting its
+// own conversation changes nothing on disk either.
 constexpr ToolDefinition Tools[] =
 {
     git,
     glob,
+    compact,
 };
 
 // The role, as pure data: the only thing this header adds to the generic subagent tool.

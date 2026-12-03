@@ -70,10 +70,25 @@ using CreateNewSessionFunction = std::expected<SubagentRunResult, SubagentError>
 // to give that memory back before the main session ends.
 using ReleaseSubagentSessionsFunction = std::size_t(std::string_view sessionId);
 
+// Lists the ids of the subagent sessions that are still live, so that a caller can terminate the ones that are no
+// longer referenced.
+using LiveSubagentSessionIdsFunction = std::vector<std::string>(std::string_view parentSessionId);
+
+// Erases finished tool calls and the results that answered them from the conversation of the session that owns this
+// context, and reports in JSON what went away. An id whose result is not in the conversation yet belongs to the turn in
+// flight, and is reported there instead of removed; an id no message asks for is reported as unknown.
+using CompactConversationFunction = json(std::span<std::string const> callIds);
+
 struct ToolsRuntimeContext
 {
     std::function<CreateNewSessionFunction>        createNewSession{};
     std::function<ReleaseSubagentSessionsFunction> releaseSubagentSessions{};
+    // Lists the ids of the live subagent sessions created by the given parent session, so that a caller can terminate
+    // the ones that parent no longer references.
+    std::function<LiveSubagentSessionIdsFunction>  liveSubagentSessionIds{};
+    // Binds the session to itself, so that a tool can reach the history it is running in without the creator of the
+    // context having to wire anything: main and every subagent session bind their own.
+    std::function<CompactConversationFunction>     compactConversation{};
     ValidatedFileSystem                            fs{};
 
     // The build the workspace owners declared, if any. Tools that are only available when a

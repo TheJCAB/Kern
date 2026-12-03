@@ -12,6 +12,7 @@
 #include "delete_file.h"
 #include "note.h"
 #include "build.h"
+#include "compact.h"
 
 #include <iterator>
 #include <string>
@@ -29,6 +30,7 @@ constexpr ToolDefinition Tools[] =
     write_file,
     delete_file,
     note,
+    compact,
     build,
 };
 

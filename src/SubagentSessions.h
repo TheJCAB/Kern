@@ -8,10 +8,12 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 // The turn budget handed to every subagent session started by `research` or `implement` when the call
 // names no `turns` argument.
@@ -242,6 +244,16 @@ public:
     void ReleaseAll() { m_live.clear(); }
 
     [[nodiscard]] std::size_t LiveCount() const { return m_live.size(); }
+
+    // Lists the ids of the live sessions whose most recent run was created by the given parent session, so a caller
+    // can release the ones that parent no longer references. A session reclaims only its own children.
+    [[nodiscard]] std::vector<std::string> LiveSessionIds(std::string_view parentSessionId) const
+    {
+        return m_live
+            | std::views::filter([parentSessionId](auto const& entry) { return entry.second.lastParentSessionId == parentSessionId; })
+            | std::views::keys
+            | std::ranges::to<std::vector<std::string>>();
+    }
 
 private:
     struct Entry

@@ -6,6 +6,7 @@
 #include "LogFile.h"
 #include "Logging.h"
 #include "ModelResponse.h"
+#include "SessionId.h"
 #include "StringUtilities.h"
 #include "TokenLimitRecovery.h"
 #include "ToolUtilities.h"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -152,6 +154,10 @@ struct Session::Pimpl
         m_conversationHistory.push_back({ .role = "system", .content = std::move(systemPrompt) });
 
         std::println("log id: {}", m_log.Id());
+
+        // Each session binds the eraser to itself: a tool only ever receives a copy of the context, and the history it
+        // may compact is the one of the session that runs it.
+        m_toolContext.compactConversation = [this](std::span<std::string const> callIds) { return CompactCalls(callIds); };
     }
 
     // The terminal result of a prompt; the single epilogue turns it into a PromptResult and nothing else does.
@@ -431,6 +437,9 @@ struct Session::Pimpl
         };
     }
 
+    // Erases whole pairs only: an assistant tool call and the result that answered it leave the conversation together.
+    json CompactCalls(std::span<std::string const> callIds);
+
     // The stage that runs the calls the turn asked for and hands their results back to the model.
     [[nodiscard]] TurnDispatch HandleToolCallTurn(OutputSink const& output, TurnRecord& turnRecord, TurnAnswer const& answer)
     {
@@ -460,10 +469,23 @@ struct Session::Pimpl
             };
         }
 
+        // The service supplies an id only for a call it reports natively; a call parsed out of XML or prose has none. An
+        // id-less call cannot be answered by an OpenAI-style endpoint, which rejects a tool result without a
+        // tool_call_id, and compact can never match it either, so one is minted here, before both the assistant message
+        // that asks for the call and the result that answers it are stored. Minting it earlier would defeat the dedup
+        // that collapses a native call and the same call written again as XML, which only matches while both ids are empty.
+        std::vector<ToolCall> toolCalls{ response.toolCalls.begin(), response.toolCalls.end() };
+        for (ToolCall& toolCall : toolCalls)
+        {
+            if (toolCall.id.empty())
+            {
+                toolCall.id = std::format("call_{}", GenerateId());
+            }
+        }
         // The assistant turn that asked for these calls belongs in the history too: without it the tool results
         // answer calls the model cannot see, and an OpenAI-style endpoint rejects such orphan tool messages.
-        m_conversationHistory.push_back(MakeAssistantToolCallsMessage(response.assistantContent, response.toolCalls));
-        for (ToolCall const& toolCall : response.toolCalls)
+        m_conversationHistory.push_back(MakeAssistantToolCallsMessage(response.assistantContent, toolCalls));
+        for (ToolCall const& toolCall : toolCalls)
         {
             output(std::format("\n  call   {}\n", DescribeToolCall(toolCall.name, toolCall.arguments)));
             turnRecord.AddToolCall(json{ { "id", toolCall.id }, { "name", toolCall.name }, { "arguments", toolCall.arguments } });
@@ -682,6 +704,154 @@ struct Session::Pimpl
     // Writes <id>_session.json beside the per-turn log files; best effort, never throws.
     SessionRecorder                  m_recorder;
 };
+
+json Session::Pimpl::CompactCalls(std::span<std::string const> callIds)
+{
+    std::set<std::string> const requested{ callIds.begin(), callIds.end() };
+
+    // Which ids some assistant message asks for, and which of them a tool message already answers.
+    std::set<std::string> asked;
+    std::set<std::string> answered;
+    for (ConversationMessage const& message : m_conversationHistory)
+    {
+        if (!message.toolCallId.empty())
+        {
+            answered.insert(message.toolCallId);
+        }
+        for (json const& toolCall : message.toolCalls)
+        {
+            if (toolCall.is_object())
+            {
+                asked.insert(toolCall.value("id", std::string{}));
+            }
+        }
+    }
+
+    std::set<std::string> removable;
+    json                  inFlight = json::array();
+    json                  unknown  = json::array();
+    for (std::string const& id : requested)
+    {
+        if (id.empty() || !asked.contains(id))
+        {
+            unknown.push_back(id);
+        }
+        else if (!answered.contains(id))
+        {
+            // The call belongs to this very turn: its result is appended after the tool returns, so removing it now
+            // would leave a request with no answer or an answer with no request.
+            inFlight.push_back(id);
+        }
+        else
+        {
+            removable.insert(id);
+        }
+    }
+
+    std::size_t removedCalls   = 0;
+    std::size_t removedResults = 0;
+    std::size_t removedChars   = 0;
+
+    if (!removable.empty())
+    {
+        std::erase_if(m_conversationHistory,
+                      [&](ConversationMessage const& message)
+                      {
+                          if (message.toolCallId.empty() || !removable.contains(message.toolCallId))
+                          {
+                              return false;
+                          }
+                          removedChars += message.content.size();
+                          ++removedResults;
+                          return true;
+                      });
+
+        std::size_t index = 0;
+        while (index < m_conversationHistory.size())
+        {
+            ConversationMessage& message  = m_conversationHistory[index];
+            bool const           hadCalls = !message.toolCalls.empty();
+
+            json::array_t kept;
+            for (json const& toolCall : message.toolCalls)
+            {
+                if (toolCall.is_object() && removable.contains(toolCall.value("id", std::string{})))
+                {
+                    removedChars += toolCall.dump().size();
+                    ++removedCalls;
+                    continue;
+                }
+                kept.push_back(toolCall);
+            }
+            message.toolCalls = std::move(kept);
+
+            // An assistant message that asked only for removed calls and said nothing of its own is an empty husk now.
+            if (hadCalls && message.toolCalls.empty() && message.content.empty())
+            {
+                m_conversationHistory.erase(m_conversationHistory.begin() + static_cast<std::ptrdiff_t>(index));
+                continue;
+            }
+            ++index;
+        }
+    }
+
+    // A request that erased nothing must not look like success: report it as an error, and carry the same diagnostics so
+    // the caller can see whether an id was never asked for or belongs to the turn in flight.
+    if (removedCalls == 0 && removedResults == 0)
+    {
+        return { { "error", "nothing was removed: no requested callId names a finished call whose result is in the conversation" },
+                 { "errorCode", "nothing_removed" },
+                 { "ok", false },
+                 { "removedCalls", removedCalls },
+                 { "removedResults", removedResults },
+                 { "removedChars", removedChars },
+                 { "remainingMessages", m_conversationHistory.size() },
+                 { "inFlight", inFlight },
+                 { "unknown", unknown } };
+    }
+    // Compaction erases the very tool result that held a subagent session's id, and a live session is never freed on its
+    // own: each one keeps a conversation that never shrinks for the rest of the run. Compaction is the moment the handle
+    // disappears, so it is the place to reclaim the sessions this history no longer names. The live-session registry is
+    // shared while each session's history is private, so an unfiltered sweep from inside a subagent would see its
+    // sibling sessions as unreferenced and terminate them: a session reclaims only the ones it created itself. A noted
+    // session id keeps its session alive, because a note is searched here too, and its text lives in a tool call's
+    // arguments rather than in the message content.
+    std::vector<std::string> releasedSessions;
+    if (m_toolContext.releaseSubagentSessions && m_toolContext.liveSubagentSessionIds)
+    {
+        std::string reachable;
+        for (ConversationMessage const& message : m_conversationHistory)
+        {
+            reachable += message.content;
+            reachable += '\n';
+            for (json const& toolCall : message.toolCalls)
+            {
+                reachable += toolCall.dump();
+                reachable += '\n';
+            }
+        }
+
+        std::vector<std::string> const liveSessions = m_toolContext.liveSubagentSessionIds(m_id.id);
+        for (std::string const& sessionId : liveSessions)
+        {
+            if (sessionId == m_id.id || reachable.contains(sessionId))
+            {
+                continue;
+            }
+            m_toolContext.releaseSubagentSessions(sessionId);
+            releasedSessions.push_back(sessionId);
+        }
+    }
+
+    return { { "ok", true },
+             { "removedCalls", removedCalls },
+             { "removedResults", removedResults },
+             { "removedChars", removedChars },
+             { "releasedSessions", releasedSessions },
+             { "remainingMessages", m_conversationHistory.size() },
+             { "inFlight", inFlight },
+             { "unknown", unknown } };
+}
 
 Session::PromptResult::operator nlohmann::json() const
 {

@@ -18,6 +18,7 @@
 #include "ToolUtilities.h"
 #include "TurnLimitRecovery.h"
 
+#include "Tools/compact.h"
 #include "Tools/delete_file.h"
 #include "Tools/historian.h"
 #include "Tools/implement.h"
@@ -64,6 +65,7 @@ constexpr ToolDefinition MainTools[] =
     Tools::historian::Definition,
     read_file_chunk,
     note,
+    compact,
     delete_file,
 };
 
@@ -289,6 +291,10 @@ ToolsRuntimeContext MakeToolsRuntimeContext(SessionSettings settings)
             }
 
             return subagents->Release(sessionId) ? 1u : 0u;
+        },
+        .liveSubagentSessionIds = [subagents](std::string_view parentSessionId) -> std::vector<std::string>
+        {
+            return subagents->LiveSessionIds(parentSessionId);
         },
         .fs            = std::move(fs),
         .buildCommands = buildCommands,

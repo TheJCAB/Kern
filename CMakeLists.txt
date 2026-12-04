@@ -51,6 +51,76 @@ if(NOT TARGET lua_engine)
          ${lua_SOURCE_DIR}/src/onelua.c
          ${lua_SOURCE_DIR}/src/ltests.c)
 
+    # The pattern matcher backtracks inside a single C call, where the instruction hook cannot run, so a
+    # catastrophic pattern would ignore the stop flag until that call returned. Compile a patched copy of the
+    # string library whose `match` entry point asks Kern whether the script has been stopped. The anchor is the
+    # exact source text of the pinned release, so it is tried as a short list of candidates; if none of them
+    # matches, configure fails with a snippet of the real file instead of silently patching nothing.
+    file(READ ${lua_SOURCE_DIR}/src/lstrlib.c kern_lstrlib_source)
+
+    set(kern_anchors
+        "match (MatchState *ms, const char *s, const char *p)"
+        "match(MatchState *ms, const char *s, const char *p)"
+        "static const char *match (MatchState *ms"
+        "static const char *match(MatchState *ms")
+    set(kern_insertion "\n  { extern void kern_lua_check_abort(lua_State *L); kern_lua_check_abort(ms->L); }")
+    set(kern_lstrlib_patched "")
+    foreach(kern_anchor IN LISTS kern_anchors)
+        # The pinned release declares `match` before it defines it, and a declaration has no body of its own, so the
+        # first `{` after it belongs to some other function. Walk the occurrences of the candidate instead, taking
+        # the first one whose parameter list is closed by `{` rather than by `;`: that one is the definition.
+        set(kern_prefix "")
+        set(kern_scan "${kern_lstrlib_source}")
+        while(TRUE)
+            string(FIND "${kern_scan}" "${kern_anchor}" kern_local_index)
+            if(kern_local_index EQUAL -1)
+                break()
+            endif()
+            string(SUBSTRING "${kern_scan}" ${kern_local_index} -1 kern_tail)
+            string(FIND "${kern_tail}" "{" kern_brace_index)
+            if(kern_brace_index EQUAL -1)
+                break()
+            endif()
+            string(SUBSTRING "${kern_tail}" 0 ${kern_brace_index} kern_signature)
+            string(FIND "${kern_signature}" ";" kern_semicolon_index)
+            if(kern_semicolon_index EQUAL -1)
+                math(EXPR kern_after_brace "${kern_brace_index} + 1")
+                string(SUBSTRING "${kern_scan}" 0 ${kern_local_index} kern_before_anchor)
+                string(SUBSTRING "${kern_tail}" 0 ${kern_after_brace} kern_anchor_and_brace)
+                string(SUBSTRING "${kern_tail}" ${kern_after_brace} -1 kern_after)
+                string(CONCAT kern_lstrlib_patched
+                       "${kern_prefix}" "${kern_before_anchor}" "${kern_anchor_and_brace}"
+                       "${kern_insertion}" "${kern_after}")
+                break()
+            endif()
+            math(EXPR kern_advance "${kern_local_index} + 1")
+            string(SUBSTRING "${kern_scan}" 0 ${kern_advance} kern_consumed)
+            string(CONCAT kern_prefix "${kern_prefix}" "${kern_consumed}")
+            string(SUBSTRING "${kern_scan}" ${kern_advance} -1 kern_scan)
+        endwhile()
+        if(NOT kern_lstrlib_patched STREQUAL "")
+            break()
+        endif()
+    endforeach()
+    if(kern_lstrlib_patched STREQUAL "")
+        string(FIND "${kern_lstrlib_source}" "MatchState *ms" kern_diag)
+        if(kern_diag EQUAL -1)
+            set(kern_diag_text "the text `MatchState *ms` was not found in the file at all")
+        else()
+            string(SUBSTRING "${kern_lstrlib_source}" ${kern_diag} 200 kern_diag_snippet)
+            set(kern_diag_text "from offset ${kern_diag} the file reads: ${kern_diag_snippet}")
+        endif()
+        message(FATAL_ERROR
+            "Kern patches lstrlib.c so that the Lua pattern matcher can be interrupted, but none of the candidate "
+            "anchors matched the source of the pinned Lua release (5.5.1), so the patch was not applied. Adapt the "
+            "anchor list in CMakeLists.txt to the real text: ${kern_diag_text}")
+    endif()
+
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lua-lstrlib-patched)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/lua-lstrlib-patched/lstrlib.c "${kern_lstrlib_patched}")
+    list(REMOVE_ITEM lua_engine_sources ${lua_SOURCE_DIR}/src/lstrlib.c)
+    list(APPEND lua_engine_sources ${CMAKE_CURRENT_BINARY_DIR}/lua-lstrlib-patched/lstrlib.c)
+
     add_library(lua_engine STATIC ${lua_engine_sources})
 
     target_include_directories(lua_engine SYSTEM PUBLIC ${lua_SOURCE_DIR}/src)

@@ -328,13 +328,12 @@ int main()
     {
         LuaRunOptions options;
         options.timeout = std::chrono::milliseconds{ 50 };
-        // One bounded C call that backtracks combinatorially: it burns wall-clock time inside a single primitive and
-        // almost no VM instructions, so the instruction budget cannot race the deadline for which one reports. This is
-        // the mid-C case the watchdog has to survive, because no hook runs again until the primitive returns. The
-        // repetition count is chosen so the call costs well under a second of C time, which keeps the case cheap while
-        // staying far above the deadline on any plausible machine.
+        // This is the pathological pattern that previously hung for hours: a single `string.find` call backtracks
+        // combinatorially and executes almost no VM instructions, so the instruction hook cannot run at all while
+        // the matcher works. The abort now reaches inside that C matcher through the patched lstrlib.c, so the
+        // worker unwinds out of it and terminates instead of being detached mid-matcher.
         auto const started = std::chrono::steady_clock::now();
-        json const result = RunLuaScript("local s = string.rep(\"a\", 18) local p = string.rep(\"a*\", 14) .. \"b\" return string.find(s, p)",
+        json const result = RunLuaScript("local s = string.rep(\"a\", 24) local p = string.rep(\"a*\", 24) .. \"b\" return string.find(s, p)",
                                          options);
         auto const callerMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 
@@ -344,6 +343,15 @@ int main()
         Expect(result.contains("elapsedMs"), "a stopped call must still report elapsedMs");
         Expect(callerMs < 2000, std::format("the caller must be released at the deadline, not when the script ends; it waited {} ms", callerMs));
         std::println("  caller released after {} ms", callerMs);
+
+        // The interrupted matcher must not leave the runtime in a state a later script cannot use.
+        LuaRunOptions after;
+        after.timeout = std::chrono::milliseconds{ 2000 };
+        json const afterResult = RunLuaScript("return 1 + 1", after);
+
+        ExpectEqual(afterResult["ok"].get<bool>(), true, "the runtime must still work after an aborted script");
+        ExpectEqual(afterResult["result"].get<std::int64_t>(), std::int64_t{ 2 },
+                    "the runtime must still compute after an aborted script");
     }
 
     std::println("a normal script inside a generous timeout still succeeds");

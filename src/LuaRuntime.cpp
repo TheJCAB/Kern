@@ -824,6 +824,22 @@ namespace
     }
 }
 
+// Called from the patched Lua C string library (lstrlib.c) at the entry of its pattern matcher, which can
+// backtrack for a very long time inside one C call and so never gives the instruction hook a chance to run.
+extern "C" void kern_lua_check_abort(lua_State* state)
+{
+    Script* script = static_cast<Script*>(*static_cast<Script**>(lua_getextraspace(state)));
+    if (script == nullptr)
+    {
+        return;
+    }
+    // Mirrors the wall-clock branch of the instruction hook, so an interrupted matcher is reported as a timeout.
+    if (script->stopRequested != nullptr && script->stopRequested->load(std::memory_order_relaxed))
+    {
+        script->timeoutHit = true;
+        luaL_error(state, "%s", TimeoutMessage);
+    }
+}
 json RunLuaScript(std::string_view const code, LuaRunOptions const& options)
 {
     auto const start = std::chrono::steady_clock::now();

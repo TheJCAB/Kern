@@ -22,6 +22,7 @@
 #include "Tools/delete_file.h"
 #include "Tools/historian.h"
 #include "Tools/implement.h"
+#include "Tools/lua.h"
 #include "Tools/note.h"
 #include "Tools/read_file_chunk.h"
 #include "Tools/research.h"
@@ -67,6 +68,7 @@ constexpr ToolDefinition MainTools[] =
     note,
     compact,
     delete_file,
+    luaReadOnly,
 };
 
 // Everything a session needs that comes from the command line and the workspace,

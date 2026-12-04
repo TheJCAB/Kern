@@ -2,9 +2,29 @@
 
 #include "TestUtilities.h"
 
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <format>
 #include <print>
 #include <string>
+
+namespace
+{
+    // The directory the file access cases share: they run one after another, and the caller clears it first.
+    std::filesystem::path ResetLuaIoRoot()
+    {
+        std::filesystem::path const root = std::filesystem::temp_directory_path() / "kern_lua_io_case";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        return root;
+    }
+    // A path as a Lua string literal, with forward slashes so that no backslash is read as an escape.
+    std::string LuaPathLiteral(std::filesystem::path const& path)
+    {
+        return std::format("\"{}\"", path.generic_string());
+    }
+}
 
 int main()
 {
@@ -279,6 +299,175 @@ int main()
 
         ExpectEqual(after["ok"].get<bool>(), true, "the call after a failure must still be ok");
         ExpectEqual(after["result"].get<std::int64_t>(), std::int64_t{ 2 }, "the call after a failure must still compute");
+    }
+
+    std::println("every outcome reports its elapsed wall-clock time");
+    {
+        json const result = RunLuaScript("return 1");
+
+        ExpectEqual(result["ok"].get<bool>(), true, "a plain chunk must be ok");
+        Expect(result.contains("elapsedMs"), "a success must report elapsedMs");
+        Expect(result["elapsedMs"].is_number_integer(), "elapsedMs must be an integer count of milliseconds");
+        Expect(result["elapsedMs"].get<std::int64_t>() >= 0, "elapsedMs must not be negative");
+    }
+
+    std::println("a mixed-key table survives a json round trip with its key types");
+    {
+        json const result =
+            RunLuaScript("local t = json.decode(json.encode({x = 1, [1] = \"one\"})) return type(t[1]), t[1], t.x");
+
+        ExpectEqual(result["ok"].get<bool>(), true, "a round-tripping chunk must be ok");
+        Expect(result["result"].is_array(), "three returned values must become a JSON array");
+        ExpectEqual(result["result"][0].get<std::string>(), std::string("string"),
+                    "the positional key must come back as the integer 1, not as a string");
+        ExpectEqual(result["result"][1].get<std::string>(), std::string("one"), "the positional entry must keep its value");
+        ExpectEqual(result["result"][2].get<std::int64_t>(), std::int64_t{ 1 }, "the named entry must keep its value");
+    }
+
+    std::println("a script that outlasts the wall-clock deadline fails as timeout");
+    {
+        LuaRunOptions options;
+        options.timeout = std::chrono::milliseconds{ 50 };
+        // One bounded C call that backtracks combinatorially: it burns wall-clock time inside a single primitive and
+        // almost no VM instructions, so the instruction budget cannot race the deadline for which one reports. This is
+        // the mid-C case the watchdog has to survive, because no hook runs again until the primitive returns. The
+        // repetition count is chosen so the call costs well under a second of C time, which keeps the case cheap while
+        // staying far above the deadline on any plausible machine.
+        auto const started = std::chrono::steady_clock::now();
+        json const result = RunLuaScript("local s = string.rep(\"a\", 18) local p = string.rep(\"a*\", 14) .. \"b\" return string.find(s, p)",
+                                         options);
+        auto const callerMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+
+        ExpectEqual(result["ok"].get<bool>(), false, "a script stopped at the deadline must not report ok");
+        ExpectEqual(result["errorCode"].get<std::string>(), std::string("timeout"),
+                    "a script stopped at the deadline must fail as timeout");
+        Expect(result.contains("elapsedMs"), "a stopped call must still report elapsedMs");
+        Expect(callerMs < 2000, std::format("the caller must be released at the deadline, not when the script ends; it waited {} ms", callerMs));
+        std::println("  caller released after {} ms", callerMs);
+    }
+
+    std::println("a normal script inside a generous timeout still succeeds");
+    {
+        LuaRunOptions options;
+        options.timeout = std::chrono::milliseconds{ 2000 };
+        json const result = RunLuaScript("return 6 * 7", options);
+
+        ExpectEqual(result["ok"].get<bool>(), true, "a script well inside its deadline must be ok");
+        ExpectEqual(result["result"].get<std::int64_t>(), std::int64_t{ 42 }, "a script inside its deadline must keep its result");
+    }
+
+    std::println("file.write and file.read round-trip the same text when the agent holds both capabilities");
+    {
+        std::filesystem::path const root = ResetLuaIoRoot();
+        std::filesystem::path const file = root / "round_trip.txt";
+
+        LuaRunOptions options;
+        options.files.read  = true;
+        options.files.write = true;
+        options.files.fs    = ValidatedFileSystem{ root };
+
+        std::string const code = std::format("assert(file.write({}, \"hello from lua\")) return file.read({})",
+                                             LuaPathLiteral(file),
+                                             LuaPathLiteral(file));
+        json const        written = RunLuaScript(code, options);
+
+        ExpectEqual(written["ok"].get<bool>(), true, "a script that writes and reads must be ok");
+        ExpectEqual(written["result"].get<std::string>(), std::string("hello from lua"), "the read must return what the write stored");
+
+        std::filesystem::remove_all(root);
+    }
+
+    std::println("a script without file capabilities cannot reach a file at all");
+    {
+        std::filesystem::path const root = ResetLuaIoRoot();
+        std::filesystem::path const file = root / "secret.txt";
+
+        LuaRunOptions options;
+        // With no capability the `file` table does not exist at all, so naming `file.read` fails while the chunk is
+        // indexing nil — the error happens before any pcall could catch it, and the chunk itself reports a lua_error.
+        json const attempt = RunLuaScript(std::format("return file.read({})", LuaPathLiteral(file)), options);
+
+        ExpectEqual(attempt["ok"].get<bool>(), false, "reading through an absent file table must not report ok");
+        ExpectEqual(attempt["errorCode"].get<std::string>(), std::string("lua_error"),
+                    "an absent file table must fail as a plain lua_error");
+        Expect(attempt["error"].get<std::string>().find("unreachable") == std::string::npos,
+               "the content must never be readable without the capability");
+
+        std::filesystem::remove_all(root);
+    }
+
+    std::println("a path escaping the root is refused with nil, message rather than throwing");
+    {
+        std::filesystem::path const root = ResetLuaIoRoot();
+
+        LuaRunOptions options;
+        options.files.read  = true;
+        options.files.write = true;
+        options.files.fs    = ValidatedFileSystem{ root };
+
+        json const result = RunLuaScript("return file.read(\"../escape.txt\")", options);
+
+        ExpectEqual(result["ok"].get<bool>(), true, "a refused path must be reported to the script, not fail the chunk");
+        Expect(result.contains("result"), "a refused path must still produce the returned values");
+        Expect(result["result"].is_array(), "nil, message must arrive as two values");
+        ExpectEqual(result["result"][0].is_null(), true, "a refused path must return nil first");
+        Expect(result["result"][1].is_string(), "a refused path must return the message second");
+        Expect(!result["result"][1].get<std::string>().empty(), "the refusal must explain itself");
+
+        std::filesystem::remove_all(root);
+    }
+
+    std::println("file.exists agrees with the file a previous case created");
+    {
+        std::filesystem::path const root = ResetLuaIoRoot();
+        std::filesystem::path const file = root / "round_trip.txt";
+        std::filesystem::path const missing = root / "not_created.txt";
+
+        LuaRunOptions options;
+        options.files.read  = true;
+        options.files.write = true;
+        options.files.fs    = ValidatedFileSystem{ root };
+
+        json const created = RunLuaScript(std::format("file.write({}, \"x\") return file.exists({})",
+                                                      LuaPathLiteral(file),
+                                                      LuaPathLiteral(file)),
+                                          options);
+
+        ExpectEqual(created["ok"].get<bool>(), true, "writing the file must be ok");
+        ExpectEqual(created["result"].get<bool>(), true, "file.exists must see the file the write created");
+
+        json const absent = RunLuaScript(std::format("return file.exists({})", LuaPathLiteral(missing)), options);
+
+        ExpectEqual(absent["result"].get<bool>(), false, "file.exists must not see a file that was never created");
+
+        std::filesystem::remove_all(root);
+    }
+
+    std::println("a single capability exposes only the functions it admits");
+    {
+        constexpr char const* probe = "return type(file), type(file.read), type(file.exists), type(file.write), type(file.append)";
+
+        LuaRunOptions readOnly;
+        readOnly.files.read = true;
+        json const reading  = RunLuaScript(probe, readOnly);
+
+        ExpectEqual(reading["ok"].get<bool>(), true, "a read-only script must be ok");
+        ExpectEqual(reading["result"][0].get<std::string>(), std::string("table"), "read alone must still create the file table");
+        ExpectEqual(reading["result"][1].get<std::string>(), std::string("function"), "read must exist when the read capability is held");
+        ExpectEqual(reading["result"][2].get<std::string>(), std::string("function"), "exists must exist when the read capability is held");
+        ExpectEqual(reading["result"][3].get<std::string>(), std::string("nil"), "write must be absent without the write capability");
+        ExpectEqual(reading["result"][4].get<std::string>(), std::string("nil"), "append must be absent without the write capability");
+
+        LuaRunOptions writeOnly;
+        writeOnly.files.write = true;
+        json const writing    = RunLuaScript(probe, writeOnly);
+
+        ExpectEqual(writing["ok"].get<bool>(), true, "a write-only script must be ok");
+        ExpectEqual(writing["result"][0].get<std::string>(), std::string("table"), "write alone must still create the file table");
+        ExpectEqual(writing["result"][1].get<std::string>(), std::string("nil"), "read must be absent without the read capability");
+        ExpectEqual(writing["result"][2].get<std::string>(), std::string("nil"), "exists must be absent without the read capability");
+        ExpectEqual(writing["result"][3].get<std::string>(), std::string("function"), "write must exist when the write capability is held");
+        ExpectEqual(writing["result"][4].get<std::string>(), std::string("function"), "append must exist when the write capability is held");
     }
 
     std::println("All tests passed!");

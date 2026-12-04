@@ -30,7 +30,7 @@ constexpr ToolDefinition Tools[] =
     note,
     compact,
     browse::browse,
-    lua,
+    luaReadOnly,
     build,
 };
 

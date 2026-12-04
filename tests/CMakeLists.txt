@@ -2,8 +2,15 @@ cmake_minimum_required(VERSION 3.30 FATAL_ERROR)
 
 add_library(TestUtilities STATIC
     TestUtilities.cpp
+    TestFailureReporting.cpp
 )
 target_compile_options(TestUtilities PUBLIC ${KERN_WARNING_OPTIONS})
+
+if(MSVC)
+    # std::stacktrace resolves its symbol names through DbgHelp, which is not in the default
+    # link set, so every test binary that links TestUtilities needs it linked too.
+    target_link_libraries(TestUtilities PUBLIC dbghelp)
+endif()
 
 add_executable(string_utils_tests
     StringUtilitiesTests.cpp

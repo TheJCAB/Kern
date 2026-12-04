@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TestFailureReporting.h" // included for the reporting hook it installs at startup
+
 #include <filesystem>
 #include <format>
 #include <string_view>

@@ -91,6 +91,7 @@ add_library(kern_core STATIC
     src/LogFile.cpp             src/LogFile.h
     src/ModelResponse.cpp       src/ModelResponse.h
     src/Session.cpp             src/Session.h
+    src/SessionReplay.cpp       src/SessionReplay.h
     src/SessionId.cpp           src/SessionId.h
     src/SessionRecorder.cpp     src/SessionRecorder.h
     src/TokenUsage.cpp          src/TokenUsage.h

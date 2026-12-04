@@ -227,3 +227,11 @@ add_executable(lua_tool_tests
 target_link_libraries(lua_tool_tests PRIVATE TestUtilities kern_core)
 
 add_test(NAME lua_tool_tests COMMAND lua_tool_tests)
+
+add_executable(session_replay_tests
+    SessionReplayTests.cpp
+)
+
+target_link_libraries(session_replay_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME session_replay_tests COMMAND session_replay_tests)

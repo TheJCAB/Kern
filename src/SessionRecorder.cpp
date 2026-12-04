@@ -128,6 +128,38 @@ void SessionRecorder::RecordTurn(json const& turn)
     }
 }
 
+void SessionRecorder::RecordCompaction(json const& removedCallIds)
+{
+    if (!m_enabled)
+    {
+        return;
+    }
+
+    try
+    {
+        json line = json::object();
+        line["kind"] = "compact";
+        line["removedCallIds"] = removedCallIds;
+
+        std::ofstream output(m_turnsPath, std::ios::out | std::ios::app);
+        if (!output)
+        {
+            throw std::runtime_error{ "could not open the turns file for appending" };
+        }
+
+        output << line.dump() << '\n';
+        output.flush();
+        if (!output)
+        {
+            throw std::runtime_error{ "could not append to the turns file" };
+        }
+    }
+    catch (std::exception const& error)
+    {
+        Disable(m_turnsPath.filename().string(), error.what());
+    }
+}
+
 void SessionRecorder::EndSession(json const& outcome)
 {
     if (!m_enabled)
@@ -170,6 +202,10 @@ bool SessionRecorder::WriteManifest(bool const complete, json const& outcome)
         };
         provenance["maxTokens"] = m_provenance.maxTokens;
         provenance["maxTurns"]  = m_provenance.maxTurns;
+        if (!m_provenance.resumedFrom.empty())
+        {
+            provenance["resumedFrom"] = m_provenance.resumedFrom;
+        }
 
         json inputs = json::object();
         inputs["systemPrompt"]    = m_inputs.systemPrompt;

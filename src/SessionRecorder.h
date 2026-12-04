@@ -14,7 +14,7 @@
 inline constexpr std::string_view KernBuildId = __DATE__ " " __TIME__;
 
 // Version of the transcript layout written by SessionRecorder; bumped when the manifest or turn-line keys change.
-inline constexpr int SessionTranscriptSchemaVersion = 3;
+inline constexpr int SessionTranscriptSchemaVersion = 5;
 
 // What produced the session: build, model, decoding parameters, endpoint and caps.
 struct SessionProvenance
@@ -25,6 +25,8 @@ struct SessionProvenance
     Endpoint    endpoint{};
     unsigned    maxTokens = 0;
     unsigned    maxTurns  = 0;
+    // The id of the session this one continued, empty when it continued nothing.
+    std::string resumedFrom{};
 };
 
 // What was fed into the session before the first turn.
@@ -38,7 +40,7 @@ struct SessionInputs
 
 // Writes two artifacts per session into one directory: <id>_session.json (the manifest, rewritten at
 // start and at end) and <id>_turns.jsonl (append-only, one JSON object per line, each line carrying a
-// `kind` of "user" or "turn"; assistant text, reasoning and tool results are stored in full, never
+// `kind` of "user", "turn" or "compact"; assistant text, reasoning and tool results are stored in full, never
 // truncated). Every write is best effort: a failure is logged as a warning, disables the recorder and
 // never propagates.
 class SessionRecorder
@@ -64,6 +66,10 @@ public:
 
     // Appends one line to the jsonl file; usage counters are normalised onto the line before it is written.
     void RecordTurn(json const& turn);
+
+    // Records that the session compacted tool calls out of its conversation, so that replaying this transcript
+    // reproduces the compacted conversation rather than the one before it. Ignored when recording is disabled.
+    void RecordCompaction(json const& removedCallIds);
 
     // Rewrites the manifest with "complete": true and the supplied outcome object.
     void EndSession(json const& outcome);

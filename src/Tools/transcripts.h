@@ -255,15 +255,15 @@ json SearchTranscriptsTool(json const& arguments, ToolsRuntimeContext const& con
             return response;
         }
 
-        // Only the two kinds the recorder writes are searchable; '*' is the shorthand for either one.
+        // Only the three kinds the recorder writes are searchable; '*' is the shorthand for any of them.
         std::string lineKindFilter = kindFilter;
         if (lineKindFilter == "*")
         {
             lineKindFilter.clear();
         }
-        if (!lineKindFilter.empty() && lineKindFilter != "user" && lineKindFilter != "turn")
+        if (!lineKindFilter.empty() && lineKindFilter != "user" && lineKindFilter != "turn" && lineKindFilter != "compact")
         {
-            fail("invalid_argument", "parameter 'kind' must be 'user', 'turn' or '*', not '" + kindFilter + "'");
+            fail("invalid_argument", "parameter 'kind' must be 'user', 'turn', 'compact' or '*', not '" + kindFilter + "'");
             return response;
         }
         response["kind"] = lineKindFilter;
@@ -465,7 +465,8 @@ constexpr ToolParameter TranscriptsToolOptionalParameters[] =
     StringToolParameter { "session_id", "Search only the transcript of the session whose id starts with this value. Every file that "
                                         "matches it is searched, even when the file cap would otherwise leave it out." },
     StringToolParameter { "kind", "Search only lines of this kind: 'user' for a recorded prompt, 'turn' for a recorded assistant "
-                                  "turn. Defaults to empty, which searches both; '*' means the same." },
+                                  "turn, 'compact' for a recorded compaction that removed tool calls from the conversation. "
+                                  "Defaults to empty, which searches all three; '*' means the same." },
     IntegerToolParameter{ { "max_matches", "Maximum matches to return. Defaults to 50 and is clamped to 1-200." },
                           std::optional<std::int64_t>{ 1 }, std::optional<std::int64_t>{ 200 } },
     IntegerToolParameter{ { "excerpt_chars", "Characters of surrounding text to quote per match. Defaults to 200 and is clamped "
@@ -483,8 +484,8 @@ constexpr ToolDefinition transcripts
                           "sessions are all there. pattern is an egrep regular expression matched case-insensitively "
                           "against the string values inside each recorded line, and each match reports the session id, "
                           "file, line number, turn number and the JSON path of the string it matched, with a short excerpt "
-                          "around it. session_id narrows the search to one session and kind narrows it to 'user' or 'turn' "
-                          "lines. At most 50 files are searched and 50 matches are returned by default (max_matches raises "
+                          "around it. session_id narrows the search to one session and kind narrows it to 'user', 'turn' or "
+                          "'compact' lines. At most 50 files are searched and 50 matches are returned by default (max_matches raises "
                           "that to 200); files_truncated and truncated say what was left out.",
     .requiredParameters = TranscriptsToolParameters,
     .optionalParameters = TranscriptsToolOptionalParameters,

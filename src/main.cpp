@@ -12,6 +12,7 @@
 #include "Services.h"
 #include "Session.h"
 #include "SessionRecorder.h"
+#include "SessionReplay.h"
 #include "SleepInhibitor.h"
 #include "StringUtilities.h"
 #include "TokenUsage.h"
@@ -32,8 +33,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <expected>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <format>
 #include <functional>
 #include <iostream>
@@ -327,6 +329,63 @@ int ListServices()
     return 0;
 }
 
+// The number of turn lines in a recorded session's turn file. The count is made the tolerant way, streaming the file
+// and parsing each line on its own, so the torn last line of an interrupted write is simply not counted and a missing
+// or unreadable file is no turns at all rather than an error.
+std::size_t CountRecordedTurns(std::filesystem::path const& turnFile)
+{
+    std::ifstream file{ turnFile };
+    if (!file.is_open())
+    {
+        return 0;
+    }
+
+    std::size_t turns = 0;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        json const parsed = json::parse(line, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object())
+        {
+            continue;
+        }
+        if (auto const kind = parsed.find("kind"); kind != parsed.end() && kind->is_string() && kind->get_ref<std::string const&>() == "turn")
+        {
+            ++turns;
+        }
+    }
+    return turns;
+}
+
+// A one-line excerpt of the prompt that started a recorded session: line breaks become spaces so the excerpt can never
+// break the row it is printed in, and the cut is moved back onto a UTF-8 character boundary so the column never holds
+// half a character. The ellipsis is the only sign that the prompt was longer.
+std::string PromptExcerpt(std::string_view prompt)
+{
+    constexpr std::size_t MaxExcerptBytes = 60;
+
+    std::string excerpt;
+    excerpt.reserve(prompt.size());
+    for (char const character : prompt)
+    {
+        excerpt += character == '\r' || character == '\n' ? ' ' : character;
+    }
+    if (excerpt.size() <= MaxExcerptBytes)
+    {
+        return excerpt;
+    }
+
+    excerpt.resize(MaxExcerptBytes);
+    // A trailing byte with the high bit set is either a continuation byte or the first byte of a sequence whose
+    // continuation bytes were cut, so dropping every one of them leaves the last kept byte a complete leading one.
+    while (!excerpt.empty() && (static_cast<unsigned char>(excerpt.back()) & 0x80) != 0)
+    {
+        excerpt.pop_back();
+    }
+    excerpt += "...";
+    return excerpt;
+}
+
 // Prints one line per recorded session, newest id first, then a count. Reads only
 // the manifests written by SessionRecorder; a manifest that will not parse is
 // reported as unreadable rather than skipped silently.
@@ -343,9 +402,12 @@ int ShowSessions(CommandLineOptions const& options)
     struct RecordedSession
     {
         std::string id;
+        std::string role;
         std::string tag;
         std::string model;
         std::string status;
+        std::size_t turns = 0;
+        std::string prompt;
     };
 
     std::vector<RecordedSession> sessions;
@@ -368,21 +430,28 @@ int ShowSessions(CommandLineOptions const& options)
             }
 
             // The defaults describe a manifest that could not be read; the parse below overwrites them.
-            RecordedSession session{ .id = fileName.substr(0, fileName.size() - suffix.size()), .tag = "-", .model = "-", .status = "unreadable" };
+            RecordedSession session{ .id = fileName.substr(0, fileName.size() - suffix.size()), .role = "-", .tag = "-", .model = "-", .status = "unreadable", .prompt = "-" };
             try
             {
                 json const manifest   = json::parse(RawReadTextFile(entry.path()));
                 json const identity   = manifest.value("identity", json::object());
                 session.id            = identity.value("id", session.id);
+                session.role          = identity.value("role", std::string{ "-" });
                 session.tag           = identity.value("tag", std::string{ "-" });
                 json const provenance = manifest.value("provenance", json::object());
                 session.model         = provenance.value("model", std::string{ "-" });
                 session.status        = manifest.value("complete", false) ? "complete" : "incomplete";
+                json const inputs     = manifest.value("inputs", json::object());
+                std::string const recordedPrompt = inputs.value("userPrompt", std::string{});
+                session.prompt        = recordedPrompt.empty() ? std::string{ "-" } : PromptExcerpt(recordedPrompt);
             }
             catch (std::exception const& e)
             {
                 Log(LogLevel::warning, "Failed to parse session manifest {}: {}", entry.path().filename().string(), e.what());
             }
+            // Counted from the turn file rather than the manifest, because the manifest is written once and the
+            // turn file grows with the run: a session interrupted mid-turn still reports the turns it completed.
+            session.turns = CountRecordedTurns(directory / std::format("{}_turns.jsonl", session.id));
             sessions.push_back(std::move(session));
         }
     }
@@ -399,12 +468,13 @@ int ShowSessions(CommandLineOptions const& options)
 
     std::ranges::sort(sessions, {}, &RecordedSession::id);
 
-    std::println("{:<20}  {:<24}  {:<24}  {}", "id", "tag", "model", "status");
+    std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:>5}  {}", "id", "role", "tag", "model", "status", "turns", "prompt");
     for (RecordedSession const& session : sessions)
     {
-        std::println("{:<20}  {:<24}  {:<24}  {}", session.id, session.tag, session.model, session.status);
+        std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:>5}  {}", session.id, session.role, session.tag, session.model, session.status, session.turns, session.prompt);
     }
     std::print("{} session(s) in {}\n", sessions.size(), directory.string());
+    std::println("Continue one with --resume <id>, then type the prompt that carries on.");
 
     return 0;
 }
@@ -513,9 +583,62 @@ int Run(CommandLineOptions const& options)
                                      + BuildToolPromptFragments(MainTools) + settings.workspaceInstructions
                                      + DescribeRuntimeContext(settings);
 
+    // A resumed session continues from the conversation its earlier run recorded. A damaged record is used to the
+    // extent it can be read rather than refused: a session interrupted mid-write is exactly the one worth resuming.
+    std::vector<ConversationMessage> initialHistory;
+    std::string                      resumedFrom;
+    if (options.resumeSessionId.has_value())
+    {
+        std::filesystem::path const directory = settings.sessionDirectory.empty() ? GetDefaultLogDirectory() : settings.sessionDirectory;
+
+        ReplayedSession replayed = LoadRecordedSession(directory, *options.resumeSessionId);
+
+        if (!replayed.manifestRead && !replayed.turnsFileRead)
+        {
+            // Nothing at all carries this id, so there is nothing to resume and saying so is better than starting
+            // an empty session that looks like a resume.
+            std::print(stderr, "No recorded session '{}' in {}\n", *options.resumeSessionId, directory.string());
+
+            std::vector<std::string> const available = ListRecordedSessionIds(directory);
+            if (available.empty())
+            {
+                std::print(stderr, "No sessions are recorded there; --show-sessions lists what is.\n");
+            }
+            else
+            {
+                std::string listed;
+                for (std::string const& id : available)
+                {
+                    if (!listed.empty())
+                    {
+                        listed += ", ";
+                    }
+                    listed += id;
+                }
+                std::print(stderr, "Recorded sessions in {}: {}\n", directory.string(), listed);
+            }
+            return 1;
+        }
+
+        resumedFrom    = replayed.sessionId;
+        initialHistory = std::move(replayed.history);
+
+        std::println("Resuming session {}: {} turn(s) and {} user message(s) replayed", resumedFrom, replayed.turnsReplayed, replayed.userMessagesReplayed);
+        if (replayed.sessionChain.size() > 1)
+        {
+            std::println("  assembled from {} recorded sessions, oldest first", replayed.sessionChain.size());
+        }
+        if (initialHistory.empty())
+        {
+            std::println("  the record holds no messages, so the session starts with an empty conversation");
+        }
+        for (std::string const& warning : replayed.warnings)
+        {
+            std::println("  note: {}", warning);
+        }
+    }
+
     // Built before the session so that this function keeps a handle on the subagent registry: the session takes its
-    // own copy, and the guard below releases every live subagent when this function returns, however it returns. The
-    // guard is declared before the session on purpose, so it is destroyed after it.
     ToolsRuntimeContext toolContext = MakeToolsRuntimeContext(settings);
 
     SubagentReleaser const releaseSubagents{ toolContext.releaseSubagentSessions };
@@ -532,6 +655,8 @@ int Run(CommandLineOptions const& options)
         .identity           = SessionIdentity{ .role = "main", .tag = settings.sessionTag },
         .sessionDirectory   = settings.sessionDirectory,
         .record             = settings.record,
+        .initialHistory     = std::move(initialHistory),
+        .resumedFrom        = resumedFrom,
     }};
 
     std::string initialPrompt = options.prompt;

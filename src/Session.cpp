@@ -41,7 +41,23 @@ namespace
             }
         }
     }
-}
+    // The obsolete id a note call carries, or an empty string when the call is not a note or names none. A note that
+    // another call retires leaves the conversation, so every path that appends such a call asks this first.
+    std::string ObsoleteNoteId(ToolCall const& call)
+    {
+        if (call.name != "note" || !call.arguments.is_object())
+        {
+            return {};
+        }
+
+        auto const obsolete = call.arguments.find("obsolete");
+        if (obsolete == call.arguments.end() || !obsolete->is_string())
+        {
+            return {};
+        }
+        return obsolete->get<std::string>();
+    }
+}  // namespace
 
 // The extracted normalisation/merge step: it builds no payload, writes no log and executes nothing directly.
 SessionDetail::NormalisedResponse SessionDetail::NormaliseResponse(ModelResponse const& response,
@@ -104,9 +120,10 @@ struct Session::Pimpl
     static SessionProvenance MakeRecorderProvenance(Config const& config)
     {
         SessionProvenance provenance;
-        provenance.modelName = config.modelName;
-        provenance.maxTokens = config.maxTokens;
-        provenance.endpoint  = config.endpointDescriptor;
+        provenance.modelName   = config.modelName;
+        provenance.maxTokens   = config.maxTokens;
+        provenance.resumedFrom = config.resumedFrom;
+        provenance.endpoint    = config.endpointDescriptor;
         return provenance;
     }
 
@@ -152,6 +169,12 @@ struct Session::Pimpl
                             " and leave no room for the tool call or the answer you were thinking about.";
         }
         m_conversationHistory.push_back({ .role = "system", .content = std::move(systemPrompt) });
+
+        // A resumed session continues from the messages its earlier run ended with, in the order the model saw them.
+        for (ConversationMessage& message : config.initialHistory)
+        {
+            m_conversationHistory.push_back(std::move(message));
+        }
 
         std::println("log id: {}", m_log.Id());
 
@@ -505,6 +528,14 @@ struct Session::Pimpl
             bool const callFailed = ToolResultError(toolResult).has_value();
             output(std::format("  {} {}\n", callFailed ? "error " : "ok    ", DescribeToolResult(toolCall.name, toolResult)));
             m_conversationHistory.push_back(MakeToolResultMessage(toolCall.id, toolResult));
+
+            // A note call that retires an earlier note removes that note now, after its own result is in the
+            // conversation, so the stale note is gone before the next request is built. The rule needs no record: a
+            // replay derives the same removal from this very call.
+            if (std::string const obsolete = ObsoleteNoteId(toolCall); !obsolete.empty())
+            {
+                RetireNote(m_conversationHistory, obsolete);
+            }
         }
         return { .outcome = TurnDispatch::Outcome::continueTurn };
     }
@@ -812,6 +843,17 @@ json Session::Pimpl::CompactCalls(std::span<std::string const> callIds)
                  { "inFlight", inFlight },
                  { "unknown", unknown } };
     }
+
+    // The turn file still holds every call this conversation just dropped, so without a record of the compaction a resume
+    // would replay the removed material straight back into the conversation. The line is appended here, after the history
+    // has been rewritten and before the release below, so a crash between the two cannot claim a compaction that never
+    // took effect.
+    json::array_t removedCallIds;
+    for (std::string const& id : removable)
+    {
+        removedCallIds.push_back(id);
+    }
+    m_recorder.RecordCompaction(removedCallIds);
     // Compaction erases the very tool result that held a subagent session's id, and a live session is never freed on its
     // own: each one keeps a conversation that never shrinks for the rest of the run. Compaction is the moment the handle
     // disappears, so it is the place to reclaim the sessions this history no longer names. The live-session registry is

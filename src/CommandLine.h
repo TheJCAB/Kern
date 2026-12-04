@@ -44,6 +44,7 @@ struct CommandLineOptions
     bool                               keepAwake = true;   // ask the operating system not to suspend while a prompt interacts with the model; --keep-awake off disables it
     std::filesystem::path              sessionDirectory{}; // where transcripts go; empty means the logs/ directory beside the executable
     std::string                        sessionTag{};       // free-form label recorded in the manifest and used to select runs, e.g. tool-schema-v3
+    std::optional<std::string>         resumeSessionId{};  // continue the recorded session with this id instead of starting from an empty conversation
 };
 
 // Throws UsageError for unknown options, missing option values, malformed

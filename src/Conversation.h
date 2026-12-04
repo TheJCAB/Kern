@@ -6,7 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-
+#include <vector>
 struct PromptFile
 {
     std::string filename;
@@ -24,7 +24,13 @@ struct ConversationMessage
 };
 
 // The message that carries one tool result back to the model, tied to the call by its id.
+// The message that carries one tool result back to the model, tied to the call by its id.
 ConversationMessage MakeToolResultMessage(std::string toolCallId, std::string_view result);
+
+// Removes the retired note from 'history': the assistant tool call whose 'note' arguments carry this note id, and
+// the tool result that answered it. Returns true when something was removed. A note is retired by a later 'note'
+// call whose 'obsolete' argument names it, so this is how a stale note leaves the conversation for good.
+bool RetireNote(std::vector<ConversationMessage>& history, std::string_view noteId);
 
 // The assistant turn that requests tool calls, which must precede the results in the conversation.
 ConversationMessage MakeAssistantToolCallsMessage(std::string_view content, std::span<ToolCall const> toolCalls);

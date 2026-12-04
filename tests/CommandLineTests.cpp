@@ -157,6 +157,31 @@ int main()
         ExpectEqual(promptFirst.sessionTag, std::string("tool-schema-v3"), "--session-tag after the prompt is parsed");
     }
 
+    std::println("Test ResumeOption");
+    {
+        auto const resumed = Parse({ "--resume", "abc123" });
+        Expect(resumed.resumeSessionId.has_value(), "--resume sets the resume session id");
+        ExpectEqual(resumed.resumeSessionId.value_or(""), std::string("abc123"), "--resume keeps the id");
+        Expect(resumed.action == CommandLineAction::run, "--resume is an option of the run action");
+
+        auto const withPrompt = Parse({ "--resume", "abc123", "carry on" });
+        ExpectEqual(withPrompt.resumeSessionId.value_or(""), std::string("abc123"), "--resume keeps the id alongside a prompt");
+        ExpectEqual(withPrompt.prompt, std::string("carry on"), "--resume keeps the trailing prompt");
+
+        auto const promptFirst = Parse({ "carry on", "--resume", "abc123" });
+        ExpectEqual(promptFirst.prompt, std::string("carry on"), "a prompt before --resume is kept");
+        ExpectEqual(promptFirst.resumeSessionId.value_or(""), std::string("abc123"), "--resume after the prompt is parsed");
+
+        Expect(!Parse({ "hi" }).resumeSessionId.has_value(), "no resume by default");
+
+        Expect(ThrowsUsageError([&] { Parse({ "--resume" }); }), "--resume without a value");
+        Expect(ThrowsUsageError([&] { Parse({ "--resume", "a", "--resume", "b" }); }), "duplicate --resume");
+
+        auto const afterDoubleDash = Parse({ "--", "--resume", "abc123" });
+        Expect(!afterDoubleDash.resumeSessionId.has_value(), "--resume after -- is not an option");
+        ExpectEqual(afterDoubleDash.prompt, std::string("--resume abc123"), "--resume after -- is prompt text");
+    }
+
     std::println("Test SessionKeepAwakeOptions");
     {
         Expect(Parse({ "hi" }).keepAwake, "keep-awake is on by default");

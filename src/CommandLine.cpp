@@ -193,6 +193,11 @@ CommandLineOptions ParseCommandLine(std::span<std::string_view const> arguments)
         {
             options.sessionTag = std::string(NextArgument(arguments, i, "--session-tag"));
         }
+        else if (argument == "--resume")
+        {
+            RejectDuplicate(options.resumeSessionId.has_value(), "--resume");
+            options.resumeSessionId = std::string(NextArgument(arguments, i, "--resume"));
+        }
         else if (argument == "--prompt-file")
         {
             std::filesystem::path file{ std::string(NextArgument(arguments, i, "--prompt-file")) };
@@ -231,9 +236,10 @@ CommandLineOptions ParseCommandLine(std::span<std::string_view const> arguments)
 
 void PrintUsage(std::FILE* stream)
 {
-    std::print(stream, "Usage: kern [--service NAME | --endpoint URL] [--model NAME] [--port N] [--max-turns N] [--log-level LEVEL] [--record MODE] [--keep-awake MODE] [--session-dir PATH] [--session-tag TEXT] [--prompt-file PATH] [--list-services] [--show-sessions] [--] [PROMPT]\n");
+    std::print(stream, "Usage: kern [--service NAME | --endpoint URL] [--model NAME] [--port N] [--max-turns N] [--log-level LEVEL] [--record MODE] [--keep-awake MODE] [--session-dir PATH] [--session-tag TEXT] [--resume SESSION-ID] [--prompt-file PATH] [--list-services] [--show-sessions] [--] [PROMPT]\n");
     std::print(stream, "  --list-services    list known services and exit\n");
     std::print(stream, "  --show-sessions    print a table of recorded sessions with their tags, model and completion flag\n");
+    std::print(stream, "  --resume ID        continue a recorded session from its transcript, then type the prompt that carries on; --show-sessions lists the ids\n");
     std::print(stream, "  --log-level LEVEL  diagnostics on stderr: off, error, warning (default), info, debug, trace\n");
     std::print(stream, "  --service NAME     use a service from the built-ins or the services file ({})\n", GetServicesConfigPath().string());
     std::print(stream, "  --endpoint URL     use an ad-hoc endpoint that needs no API key ('ollama' and 'llama.cpp' are accepted as service names)\n");

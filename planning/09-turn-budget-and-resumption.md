@@ -1,10 +1,11 @@
 # Turn budget and session resumption
 
-Status: proposal, nothing implemented. The budget is a fixed constant today, and a run that reaches
-it is discarded whole; this plan replaces the constant with a budget that renews on recorded
-evidence and adds the ability to continue a session from its transcript. It depends on
-[06 Session recording](06-session-recording.md), because a progress predicate and a resume both read
-the record that plan defines.
+Status: the budget halves are still a proposal, but resumption from a recorded transcript is
+implemented, by `src/SessionReplay.{h,cpp}` with the `--resume SESSION-ID` option. The budget is a
+fixed constant today, and a run that reaches it is discarded whole; this plan replaces the constant
+with a budget that renews on recorded evidence and adds the ability to continue a session from its
+transcript. It depends on [06 Session recording](06-session-recording.md), because a progress
+predicate and a resume both read the record that plan defines.
 
 Related designs: [06 Session recording](06-session-recording.md) (whose manifests and turn logs carry
 the tool calls, results, usage and finish reasons this plan reasons over), and
@@ -119,15 +120,23 @@ case.
 A relaxed budget does not make exhaustion impossible, and the record makes it recoverable, which is
 where resumption earns its place. The mechanism has three parts.
 
-The first is the entry point. A new `CommandLineAction` beside the existing `showSessions` one
-(`src/CommandLine.h:22`, dispatched at `src/main.cpp:198`) backs a `--resume <session-id>` action,
-so resumption is a verb the binary has rather than a script wrapped around it.
+The first is the entry point, and it is `--resume SESSION-ID`, an option of the run action rather
+than a new `CommandLineAction`, precisely so that it composes with a trailing prompt and with
+`--prompt-file`: `kern --resume abc123 "carry on"` continues a recorded session with that prompt, and
+with neither a trailing prompt nor a prompt file the history is loaded and the prompt that continues
+it is asked for. That is why resumption is a verb the binary has rather than a script wrapped around
+it.
 
-The second is the mechanism itself, and it is small. `Session::Config` gains a member carrying a
-conversation history, and that history seeds `m_conversationHistory` (`src/Session.cpp:943`, seeded
-today at `src/Session.cpp:417`) instead of the session starting from only the system message. That
-is all "resume" means mechanically: the loop begins with the messages the earlier run ended with, and
-the budget starts fresh because a resumed run is a new run.
+The second is the mechanism itself, and it is small. `Session::Config` has an `initialHistory`
+member, which is seeded into `m_conversationHistory` after the system message rather than the session
+starting from only the system message, and `Session::Config::resumedFrom` is recorded as
+`provenance.resumedFrom` in the new session's manifest. That is all "resume" means mechanically: the
+loop begins with the messages the earlier run ended with, and the budget starts fresh because a
+resumed run is a new run. The reconstruction, `LoadRecordedSession` in the new
+`src/SessionReplay.{h,cpp}`, is deliberately tolerant of a truncated record, since the session worth
+resuming is exactly the one that was interrupted mid-write: a torn last line is dropped, a line that
+does not parse costs only that line, and a missing manifest or turn file still yields whatever could
+be read, with a note printed for each problem.
 
 The third is the subagent path. The `research` and `implement` tools gain an optional `sessionId`
 parameter, so a parent can continue a child it has just watched run out of turns, and that path is
@@ -137,14 +146,16 @@ cheap way to ignore every budget would be to resume in a loop.
 A resumed run is a new session in the transcript directory, not a rewrite of the old one. Its
 manifest's `identity` names the session it continued, and its `provenance` records the resume count,
 so evidence is never silently spliced and two records never have to be merged to know what happened.
-The history is rebuilt from the inputs group of the original manifest — the system prompt and the
-tool definitions — plus the turn log, which is why [06 Session recording](06-session-recording.md)
-stores those two texts verbatim rather than as digests.
+The history is rebuilt from the turn file rather than from the inputs group of the original manifest:
+`LoadRecordedSession` reads `_turns.jsonl` plus the manifest, and the resumed run deliberately uses
+the current system prompt and tool definitions rather than the recorded ones, because a recorded
+prompt may name tools that no longer exist.
 
-That reconstruction is exact on both axes. Tool results are stored in full with their `resultLength`,
-so a resumed run sees exactly the tool output the original saw, just as it is exact for the system
-prompt and the tool definitions it starts from. The harness must be able to tell a resumed record from
-a fresh one, precisely because one of the two may have failed for a reason the other could not have.
+That reconstruction is exact where it can be. Tool results are stored in full with their
+`resultLength`, so a resumed run sees exactly the tool output the original saw; the system prompt and
+the tool definitions it starts from are instead the current ones, as above, rather than the recorded
+ones. The harness must be able to tell a resumed record from a fresh one, precisely because one of the
+two may have failed for a reason the other could not have.
 
 ## What this must not become
 

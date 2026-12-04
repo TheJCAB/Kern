@@ -38,7 +38,10 @@ struct TestSession
 };
 
 // The one place the test decides which transport and which output a session uses: a canned exchange and a buffer.
-TestSession MakeTestSession(std::filesystem::path directory, std::span<ToolDefinition const> tools = {}, unsigned maxTurns = 0)
+TestSession MakeTestSession(std::filesystem::path directory,
+                            std::span<ToolDefinition const> tools = {},
+                            unsigned maxTurns = 0,
+                            std::vector<ConversationMessage> initialHistory = {})
 {
     return TestSession{
         .directory = directory,
@@ -53,6 +56,7 @@ TestSession MakeTestSession(std::filesystem::path directory, std::span<ToolDefin
             .identity           = SessionIdentity{ .id = "test", .role = "main" },
             .sessionDirectory   = directory,
             .record             = true,
+            .initialHistory     = std::move(initialHistory),
         }},
     };
 }
@@ -199,6 +203,67 @@ void TestSingleTurnAppendsUserThenAssistant()
 
     Expect(std::filesystem::exists(testSession.directory / "test_session.json")               , "the transcript manifest was written under the configured directory");
 }
+
+// A seeded session opens its first request with the system message, then the messages it was seeded with, then the prompt;
+// the default (empty) history keeps the plain system-then-prompt opening.
+void TestInitialHistoryIsSentAheadOfTheFirstPrompt()
+{
+    std::println("Test a session's initial history reaches the first request ahead of the new prompt");
+
+    // Part 1: a seeded history is carried into the very first request, in order.
+    {
+        ScriptedTransport transport;
+        transport.Answer(ModelResponse{ .reason = ResponseFinishReason::stop, .content = "the answer" });
+
+        std::string           transcript;
+        StreamedRequest const streamedRequest = transport.Make();
+        OutputSink const      output          = [&transcript](std::string_view text) { transcript += text; };
+
+        std::vector<ConversationMessage> initialHistory{
+            ConversationMessage{ .role = "user", .content = "earlier question" },
+            ConversationMessage{ .role = "assistant", .content = "earlier answer" },
+        };
+
+        TestSession testSession = MakeTestSession(CreateTempDirectory("kern_session_"), {}, 0, std::move(initialHistory));
+
+        Session::PromptResult const result = testSession.session.Prompt("hi", {}, streamedRequest, output);
+        Expect(result.ok                                                                              , "the prompt succeeded");
+        ExpectEqual(transport.sentPayloads.size(), std::size_t{ 1 }                                   , "exactly one request was sent");
+
+        json const& messages = transport.sentPayloads.at(0).at("messages");
+        ExpectEqual(messages.size(), std::size_t{ 4 }                                                 , "the first request carries the system message, both seeded messages and the prompt");
+        ExpectEqual(messages.at(0).at("role").get<std::string>(), std::string("system")               , "the first message is the system prompt");
+        ExpectEqual(messages.at(1).at("role").get<std::string>(), std::string("user")                 , "the second message is the seeded user message");
+        ExpectEqual(messages.at(1).at("content").get<std::string>(), std::string("earlier question")  , "the seeded user message keeps its content");
+        ExpectEqual(messages.at(2).at("role").get<std::string>(), std::string("assistant")            , "the third message is the seeded assistant message");
+        ExpectEqual(messages.at(2).at("content").get<std::string>(), std::string("earlier answer")    , "the seeded assistant message keeps its content");
+        ExpectEqual(messages.at(3).at("role").get<std::string>(), std::string("user")                 , "the fourth message is the new prompt");
+        Expect(messages.at(3).at("content").get<std::string>().find("hi") != std::string::npos        , "the fourth message carries the new prompt");
+    }
+
+    // Part 2: with no seeded history the first request is only the system message followed by the prompt.
+    {
+        ScriptedTransport transport;
+        transport.Answer(ModelResponse{ .reason = ResponseFinishReason::stop, .content = "the answer" });
+
+        std::string           transcript;
+        StreamedRequest const streamedRequest = transport.Make();
+        OutputSink const      output          = [&transcript](std::string_view text) { transcript += text; };
+
+        TestSession testSession = MakeTestSession(CreateTempDirectory("kern_session_"));
+
+        Session::PromptResult const result = testSession.session.Prompt("hi", {}, streamedRequest, output);
+        Expect(result.ok                                                                              , "the prompt succeeded");
+        ExpectEqual(transport.sentPayloads.size(), std::size_t{ 1 }                                   , "exactly one request was sent");
+
+        json const& messages = transport.sentPayloads.at(0).at("messages");
+        ExpectEqual(messages.size(), std::size_t{ 2 }                                                 , "an empty history leaves only the system message and the prompt");
+        ExpectEqual(messages.at(0).at("role").get<std::string>(), std::string("system")               , "the first message is the system prompt");
+        ExpectEqual(messages.at(1).at("role").get<std::string>(), std::string("user")                 , "the second message is the new prompt");
+        Expect(messages.at(1).at("content").get<std::string>().find("hi") != std::string::npos        , "the second message carries the new prompt");
+    }
+}
+
 
 void TestTwoToolCallsNormalise()
 {
@@ -1051,6 +1116,7 @@ int main()
     try
     {
         TestSingleTurnAppendsUserThenAssistant();
+        TestInitialHistoryIsSentAheadOfTheFirstPrompt();
         TestTwoToolCallsNormalise();
         TestNormaliseResponseTable();
         TestNormaliseResponseTable();

@@ -86,6 +86,12 @@ public:
         std::filesystem::path sessionDirectory{};
         // Whether to write a session transcript for this session.
         bool record = true;
+        // Messages to start the conversation with, after the system message and before any new prompt: the
+        // history a resumed session was reconstructed from. Empty for a fresh session.
+        std::vector<ConversationMessage> initialHistory{};
+        // The id of the recorded session this one continues, or empty when it continues nothing. Recorded in the
+        // manifest's provenance so that a resumed run is never mistaken for a fresh one.
+        std::string                      resumedFrom{};
     };
     Session(Config);
     ~Session();

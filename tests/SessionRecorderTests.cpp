@@ -90,7 +90,7 @@ int main()
         Expect(std::filesystem::exists(manifest), "BeginSession writes the manifest");
 
         auto const parsed = ReadManifest(manifest);
-        ExpectEqual(parsed.at("schemaVersion").get<int>(), 3, "schema version");
+        ExpectEqual(parsed.at("schemaVersion").get<int>(), 5, "schema version");
         Expect(parsed.at("complete").get<bool>() == false, "the manifest starts incomplete");
         ExpectEqual(parsed.at("identity").at("id").get<std::string>(), std::string("abc123"), "identity id");
         ExpectEqual(parsed.at("provenance").at("model").get<std::string>(), std::string("test-model"), "model name");
@@ -107,6 +107,7 @@ int main()
         ExpectEqual(parsed.at("identity").at("sessionFile").get<std::string>(), std::string("abc123_session.json"), "session file");
         ExpectEqual(parsed.at("identity").at("turnsFile").get<std::string>(), std::string("abc123_turns.jsonl"), "turns file");
         Expect(!parsed.at("identity").contains("tag"), "an empty tag is omitted");
+        Expect(!parsed.at("provenance").contains("resumedFrom"), "an empty resumedFrom is omitted");
     }
 
     std::println("Test BeginSession twice");
@@ -153,6 +154,42 @@ int main()
         Expect(withFiles.at("promptFiles").is_array(), "a non-empty promptFiles array is written");
         ExpectEqual(withFiles.at("promptFiles").size(), std::size_t{ 1 }, "the prompt file is kept");
         ExpectEqual(withFiles.at("promptFiles").at(0).at("filename").get<std::string>(), std::string("notes.txt"), "the prompt file name is kept");
+    }
+
+    std::println("Test RecordCompaction appends the removed call ids");
+    {
+        auto const     compactDirectory = CreateTempDirectory("kern_session_recorder_compact_");
+        auto const     compactTurns     = compactDirectory / "abc123_turns.jsonl";
+        SessionRecorder compactRecorder{ MakeIdentity(), MakeProvenance(), MakeInputs(), compactDirectory };
+        compactRecorder.BeginSession(7, "do the thing");
+
+        json removedCallIds = json::array();
+        removedCallIds.push_back("call_1");
+        removedCallIds.push_back("call_2");
+        compactRecorder.RecordCompaction(removedCallIds);
+
+        Expect(compactRecorder.Enabled(), "a successful compact line keeps the recorder enabled");
+        Expect(std::filesystem::exists(compactTurns), "RecordCompaction creates the turns file");
+
+        auto const compactLines = SplitLines(RawReadTextFile(compactTurns));
+        ExpectEqual(compactLines.size(), std::size_t{ 1 }, "one line per compaction");
+
+        auto const parsed = json::parse(compactLines.at(0));
+        Expect(parsed.is_object(), "a compact line is a JSON object");
+        ExpectEqual(parsed.at("kind").get<std::string>(), std::string("compact"), "the line is a compact line");
+        Expect(parsed.at("removedCallIds").is_array(), "the removed call ids are an array");
+        Expect(parsed.at("removedCallIds") == removedCallIds, "the removed call ids are kept in order");
+    }
+
+    std::println("Test a disabled recorder writes no compact line");
+    {
+        auto const     disabledDirectory = CreateTempDirectory("kern_session_recorder_compact_off_");
+        auto const     disabledTurns     = disabledDirectory / "abc123_turns.jsonl";
+        SessionRecorder disabledRecorder{ MakeIdentity(), MakeProvenance(), MakeInputs(), disabledDirectory, false };
+        disabledRecorder.RecordCompaction(json::array({ "call_1" }));
+
+        Expect(!disabledRecorder.Enabled(), "the recorder stays disabled");
+        Expect(!std::filesystem::exists(disabledTurns), "a disabled recorder writes no compact line");
     }
 
     std::println("Test RecordTurn appends one line per turn");
@@ -224,13 +261,26 @@ int main()
         Expect(parsed.at("complete").get<bool>() == true, "the manifest is complete");
         Expect(parsed.at("outcome").at("ok").get<bool>() == true, "the outcome is recorded");
         ExpectEqual(parsed.at("outcome").at("turnsUsed").get<int>(), 2, "the whole outcome object is preserved");
-        ExpectEqual(parsed.at("schemaVersion").get<int>(), 3, "the schema version is preserved");
+        ExpectEqual(parsed.at("schemaVersion").get<int>(), 5, "the schema version is preserved");
         ExpectEqual(parsed.at("identity").at("id").get<std::string>(), std::string("abc123"), "the identity is preserved");
         ExpectEqual(parsed.at("provenance").at("model").get<std::string>(), std::string("test-model"), "the model is preserved");
         ExpectEqual(parsed.at("provenance").at("maxTurns").get<unsigned>(), 7u, "the turn budget is preserved");
         ExpectEqual(parsed.at("inputs").at("systemPrompt").get<std::string>(), MakeInputs().systemPrompt, "the system prompt is preserved");
         ExpectEqual(parsed.at("inputs").at("userPrompt").get<std::string>(), std::string("do the thing"), "the user prompt is preserved");
         Expect(!std::filesystem::exists(manifest.string() + ".tmp"), "no temporary file is left behind");
+    }
+
+    std::println("Test a resumed session records the session it continued");
+    {
+        SessionProvenance resumedProvenance = MakeProvenance();
+        resumedProvenance.resumedFrom       = "abc123";
+
+        SessionRecorder recorder{ MakeIdentity(), resumedProvenance, MakeInputs(), directory };
+        recorder.BeginSession(7, "keep going");
+        recorder.EndSession(json{ { "ok", true }, { "turnsUsed", 1 } });
+
+        auto const parsed = ReadManifest(manifest);
+        ExpectEqual(parsed.at("provenance").at("resumedFrom").get<std::string>(), std::string("abc123"), "the continued session is recorded");
     }
 
     std::println("Test a failed write disables the recorder");

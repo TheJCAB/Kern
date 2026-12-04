@@ -51,6 +51,42 @@ void SessionRecorder::BeginSession(unsigned const maxTurns, std::string_view con
     WriteManifest(false, json::object());
 }
 
+void SessionRecorder::RecordUserMessage(std::string_view const prompt, json promptFiles)
+{
+    if (!m_enabled)
+    {
+        return;
+    }
+
+    try
+    {
+        json line = json::object();
+        line["kind"] = "user";
+        line["text"] = std::string{ prompt };
+        if (!promptFiles.empty())
+        {
+            line["promptFiles"] = std::move(promptFiles);
+        }
+
+        std::ofstream output(m_turnsPath, std::ios::out | std::ios::app);
+        if (!output)
+        {
+            throw std::runtime_error{ "could not open the turns file for appending" };
+        }
+
+        output << line.dump() << '\n';
+        output.flush();
+        if (!output)
+        {
+            throw std::runtime_error{ "could not append to the turns file" };
+        }
+    }
+    catch (std::exception const& error)
+    {
+        Disable(m_turnsPath.filename().string(), error.what());
+    }
+}
+
 void SessionRecorder::SetDecoding(json const& decoding)
 {
     if (m_started)

@@ -33,10 +33,13 @@ public:
     // that stopped for another reason does not claim the assistant said nothing.
     void SetAssistantText(std::string_view text);
 
+    // The reasoning the model emitted before its response, stored in full. An empty text records nothing.
+    void SetReasoning(std::string_view text);
+
     // Appends one requested tool call to the "toolCalls" array, creating it on first use.
     void AddToolCall(json const& call);
 
-    // Appends one tool result to "toolResults", keeping the full length and a truncated copy of large results,
+    // Appends one tool result to "toolResults", keeping the whole result together with its length,
     // and lifting a JSON `error` member into the entry when the result parses as an object that has one.
     void AddToolResult(std::string_view name, std::string const& result);
 

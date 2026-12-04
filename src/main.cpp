@@ -306,6 +306,7 @@ ToolsRuntimeContext MakeToolsRuntimeContext(SessionSettings settings)
         // all.
         .ignoredDirectories = { ".git", "build" },
         .turnEpoch          = 0,
+        .sessionDirectory   = settings.sessionDirectory,
     };
 }
 

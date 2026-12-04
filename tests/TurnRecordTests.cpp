@@ -166,9 +166,11 @@ int main()
         {
             TurnRecord turnRecord{ third, 8u };
             turnRecord.SetAssistantText("hello");
+            turnRecord.SetReasoning("thinking about the problem");
         }
         auto const withText = ReadTurns(turns).back();
         ExpectEqual(withText.at("assistantText").get<std::string>(), std::string("hello"), "non-empty text is always recorded");
+        ExpectEqual(withText.at("reasoning").get<std::string>(), std::string("thinking about the problem"), "the reasoning is recorded in full");
         Expect(!withText.contains("finishReason"), "no finish reason was set");
     }
 
@@ -222,7 +224,7 @@ int main()
         Expect(!textEntry.contains("resultTruncated"), "a short result is not truncated");
     }
 
-    std::println("Test AddToolResult truncates a long result and keeps its true length");
+    std::println("Test AddToolResult keeps a long result in full");
     {
         std::string const longResult(2500, 'x');
         SessionRecorder recorder{ MakeIdentity(), MakeProvenance(), MakeInputs(), directory };
@@ -232,10 +234,10 @@ int main()
         }
         json const  parsed = ReadTurns(turns).back();
         json const& entry  = parsed.at("toolResults").at(0);
-        ExpectEqual(entry.at("result").get<std::string>().size(), std::size_t{ 2000 }, "the stored result is truncated to 2000 characters");
-        ExpectEqual(entry.at("result").get<std::string>(), longResult.substr(0, 2000), "the kept prefix is the head of the result");
-        Expect(entry.at("resultTruncated").get<bool>(), "the truncation is flagged");
+        ExpectEqual(entry.at("result").get<std::string>(), longResult, "the stored result is kept in full");
         ExpectEqual(entry.at("resultLength").get<std::size_t>(), longResult.size(), "the true length is kept");
+        Expect(!entry.contains("resultTruncated"), "a long result is not flagged as truncated");
+        ExpectEqual(parsed.at("kind").get<std::string>(), std::string("turn"), "a turn line is marked as a turn");
     }
 
     std::println("Test a disabled recorder writes no file");

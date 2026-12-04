@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -101,6 +102,10 @@ struct ToolsRuntimeContext
     // The turn of the calling session that the current tool calls belong to, set by the session before it runs a
     // turn's tools. It is what lets a subagent tool refuse two resumes of one subagent session in the same turn.
     unsigned                                       turnEpoch = 0;
+
+    // Where this run writes its session transcripts, so that a tool can search them. Empty means the
+    // default log directory beside the executable.
+    std::filesystem::path                          sessionDirectory{};
 };
 
 // At runtime, running a tool is done by calling a function with this signature.

@@ -1,7 +1,10 @@
 #include "SessionRecorder.h"
+#include "TurnRecord.h"
 
 #include "FileUtilities.h"
 #include "TestUtilities.h"
+
+#include "Tools/transcripts.h"
 
 #include <format>
 #include <print>
@@ -87,7 +90,7 @@ int main()
         Expect(std::filesystem::exists(manifest), "BeginSession writes the manifest");
 
         auto const parsed = ReadManifest(manifest);
-        ExpectEqual(parsed.at("schemaVersion").get<int>(), 2, "schema version");
+        ExpectEqual(parsed.at("schemaVersion").get<int>(), 3, "schema version");
         Expect(parsed.at("complete").get<bool>() == false, "the manifest starts incomplete");
         ExpectEqual(parsed.at("identity").at("id").get<std::string>(), std::string("abc123"), "identity id");
         ExpectEqual(parsed.at("provenance").at("model").get<std::string>(), std::string("test-model"), "model name");
@@ -117,6 +120,39 @@ int main()
         Expect(parsed.at("complete").get<bool>() == false, "the manifest is still incomplete");
         ExpectEqual(parsed.at("provenance").at("maxTurns").get<unsigned>(), 7u, "the first begin wins");
         ExpectEqual(parsed.at("inputs").at("userPrompt").get<std::string>(), std::string("do the thing"), "the first prompt wins");
+    }
+
+    std::println("Test RecordUserMessage appends the prompt as its own line");
+    {
+        auto const     userDirectory = CreateTempDirectory("kern_session_recorder_user_");
+        auto const     userTurns     = userDirectory / "abc123_turns.jsonl";
+        SessionRecorder recorder{ MakeIdentity(), MakeProvenance(), MakeInputs(), userDirectory };
+        recorder.BeginSession(7, "do the thing");
+        recorder.RecordUserMessage("search the transcripts");
+        recorder.RecordUserMessage("summarise the transcripts");
+        Expect(recorder.Enabled(), "a successful user line keeps the recorder enabled");
+
+        Expect(std::filesystem::exists(userTurns), "RecordUserMessage creates the turns file");
+        auto const lines = SplitLines(RawReadTextFile(userTurns));
+        ExpectEqual(lines.size(), std::size_t{ 2 }, "one line per user message");
+
+        auto const first = json::parse(lines.at(0));
+        Expect(first.is_object(), "a user line is a JSON object");
+        ExpectEqual(first.at("kind").get<std::string>(), std::string("user"), "the first line is a user line");
+        ExpectEqual(first.at("text").get<std::string>(), std::string("search the transcripts"), "the first prompt is recorded");
+        Expect(!first.contains("promptFiles"), "an empty promptFiles array is omitted");
+
+        auto const second = json::parse(lines.at(1));
+        Expect(second.is_object(), "the second user line is a JSON object");
+        ExpectEqual(second.at("kind").get<std::string>(), std::string("user"), "the second line is a user line");
+        ExpectEqual(second.at("text").get<std::string>(), std::string("summarise the transcripts"), "the second prompt is recorded in order");
+
+        recorder.RecordUserMessage("read notes.txt", json::array({ json{ { "filename", "notes.txt" } } }));
+        auto const withFiles = json::parse(SplitLines(RawReadTextFile(userTurns)).back());
+        ExpectEqual(withFiles.at("text").get<std::string>(), std::string("read notes.txt"), "the third prompt is recorded");
+        Expect(withFiles.at("promptFiles").is_array(), "a non-empty promptFiles array is written");
+        ExpectEqual(withFiles.at("promptFiles").size(), std::size_t{ 1 }, "the prompt file is kept");
+        ExpectEqual(withFiles.at("promptFiles").at(0).at("filename").get<std::string>(), std::string("notes.txt"), "the prompt file name is kept");
     }
 
     std::println("Test RecordTurn appends one line per turn");
@@ -188,7 +224,7 @@ int main()
         Expect(parsed.at("complete").get<bool>() == true, "the manifest is complete");
         Expect(parsed.at("outcome").at("ok").get<bool>() == true, "the outcome is recorded");
         ExpectEqual(parsed.at("outcome").at("turnsUsed").get<int>(), 2, "the whole outcome object is preserved");
-        ExpectEqual(parsed.at("schemaVersion").get<int>(), 2, "the schema version is preserved");
+        ExpectEqual(parsed.at("schemaVersion").get<int>(), 3, "the schema version is preserved");
         ExpectEqual(parsed.at("identity").at("id").get<std::string>(), std::string("abc123"), "the identity is preserved");
         ExpectEqual(parsed.at("provenance").at("model").get<std::string>(), std::string("test-model"), "the model is preserved");
         ExpectEqual(parsed.at("provenance").at("maxTurns").get<unsigned>(), 7u, "the turn budget is preserved");
@@ -221,6 +257,83 @@ int main()
         Expect(recorder.Enabled(), "the recorder stays enabled after a successful turn append");
         recorder.EndSession(json{ { "ok", true } });
         Expect(recorder.Enabled(), "the recorder stays enabled after a successful final manifest write");
+    }
+
+    std::println("Test the transcripts tool searches a recorded session");
+    {
+        auto const toolDirectory = CreateTempDirectory("kern_transcript_search_");
+
+        SessionRecorder recorder{ MakeIdentity(), MakeProvenance(), MakeInputs(), toolDirectory };
+        recorder.BeginSession(7, "do the thing");
+        recorder.RecordUserMessage("a distinctive user prompt about wombats");
+
+        std::string const longResultMarker = "END-OF-LONG-RESULT";
+        std::string const longResult       = std::string(2500 - longResultMarker.size(), 'x') + longResultMarker;
+
+        // The turn is written on destruction, so it must go out of scope before the search runs.
+        {
+            TurnRecord turn{ recorder, 1 };
+            turn.SetAssistantText("A distinctive assistant answer about burrow layouts.");
+            turn.SetReasoning("A distinctive reasoning about the digging habits of marsupials.");
+            turn.AddToolResult("read_file", longResult);
+        }
+
+        // Whether a match on one JSON path of a line of the given kind was returned.
+        auto const hasMatch = [](json const& matches, std::string const& path, std::string const& kind)
+        {
+            for (json const& match : matches)
+            {
+                if (match.at("path").get<std::string>() == path && match.at("kind").get<std::string>() == kind)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        ToolsRuntimeContext const toolContext{ .sessionDirectory = toolDirectory };
+        json const result = transcripts.callTool(json{ { "pattern", "wombat" } }, toolContext, std::string_view{});
+        Expect(result.at("ok").get<bool>(), "a search of a recorded session succeeds");
+        Expect(result.at("errorCode").is_null(), "a successful search reports no error code");
+        Expect(result.at("returned").get<std::size_t>() >= 1, "the recorded prompt is found");
+        for (json const& match : result.at("matches"))
+        {
+            ExpectEqual(match.at("session").get<std::string>(), std::string("abc123"), "a match names its session");
+            ExpectEqual(match.at("file").get<std::string>(), std::string("abc123_turns.jsonl"), "a match names its turns file");
+        }
+        Expect(hasMatch(result.at("matches"), std::string("text"), std::string("user")), "the user prompt line is searchable");
+
+        json const turnsOnly = transcripts.callTool(json{ { "pattern", "wombat" }, { "kind", "turn" } }, toolContext, std::string_view{});
+        ExpectEqual(turnsOnly.at("returned").get<std::size_t>(), std::size_t{ 0 }, "the kind filter excludes the user line");
+
+        std::string const reasoningPattern = "A distinctive reasoning about the digging habits of marsupials.";
+        json const        reasoningResult  = transcripts.callTool(json{ { "pattern", reasoningPattern } }, toolContext, std::string_view{});
+        Expect(hasMatch(reasoningResult.at("matches"), std::string("reasoning"), std::string("turn")), "the reasoning is searchable");
+
+        json const toolResultSearch = transcripts.callTool(json{ { "pattern", "END-OF-LONG-RESULT" } }, toolContext, std::string_view{});
+        bool       foundToolResult  = false;
+        for (json const& match : toolResultSearch.at("matches"))
+        {
+            std::string const path = match.at("path").get<std::string>();
+            if (match.at("kind").get<std::string>() == "turn" && path.starts_with("toolResults[") && path.ends_with("].result"))
+            {
+                foundToolResult = true;
+            }
+        }
+        Expect(foundToolResult, "the long tool result is stored in full and is searchable");
+
+        json const badPattern = transcripts.callTool(json{ { "pattern", "(" } }, toolContext, std::string_view{});
+        Expect(!badPattern.at("ok").get<bool>(), "an invalid regular expression fails the search");
+        ExpectEqual(badPattern.at("errorCode").get<std::string>(), std::string("invalid_pattern"), "an invalid pattern is reported");
+
+        json const emptyPattern = transcripts.callTool(json{ { "pattern", "" } }, toolContext, std::string_view{});
+        Expect(!emptyPattern.at("ok").get<bool>(), "an empty pattern fails the search");
+        ExpectEqual(emptyPattern.at("errorCode").get<std::string>(), std::string("invalid_argument"), "an empty pattern is reported");
+
+        json const missingDirectory = transcripts.callTool(json{ { "pattern", "wombat" }, { "directory", (toolDirectory / "missing").string() } },
+                                                           toolContext, std::string_view{});
+        Expect(!missingDirectory.at("ok").get<bool>(), "a missing directory fails the search");
+        ExpectEqual(missingDirectory.at("errorCode").get<std::string>(), std::string("directory_not_found"), "a missing directory is reported");
     }
 
     std::println("All tests passed!");

@@ -5,7 +5,7 @@
 TurnRecord::TurnRecord(SessionRecorder& recorder, unsigned turn)
     : m_recorder{ recorder }
 {
-    m_turn = json{ { "turn", turn } };
+    m_turn = json{ { "kind", "turn" }, { "turn", turn } };
 }
 
 TurnRecord::~TurnRecord() noexcept
@@ -53,6 +53,14 @@ void TurnRecord::SetAssistantText(std::string_view text)
     }
 }
 
+void TurnRecord::SetReasoning(std::string_view text)
+{
+    if (!text.empty())
+    {
+        m_turn["reasoning"] = text;
+    }
+}
+
 void TurnRecord::AddToolCall(json const& call)
 {
     if (!m_turn.contains("toolCalls"))
@@ -69,7 +77,7 @@ void TurnRecord::AddToolResult(std::string_view name, std::string const& result)
         m_turn["toolResults"] = json::array();
     }
     json& entry = m_turn["toolResults"].emplace_back(json{ { "tool", name } });
-    // The full result stays in the conversation; the turn line keeps a truncated copy.
+    // The whole result is kept on the turn line, together with its length.
     try
     {
         json const parsed = json::parse(result);
@@ -87,9 +95,4 @@ void TurnRecord::AddToolResult(std::string_view name, std::string const& result)
         entry["result"] = result;
     }
     entry["resultLength"] = result.size();
-    if (entry.contains("result") && entry["result"].is_string() && entry["result"].get_ref<std::string const&>().size() > 2000)
-    {
-        entry["result"].get_ref<std::string&>().resize(2000);
-        entry["resultTruncated"] = true;
-    }
 }

@@ -7,6 +7,7 @@
 #include "git.h"
 #include "glob.h"
 #include "compact.h"
+#include "transcripts.h"
 
 #include <string>
 #include <string_view>
@@ -14,13 +15,14 @@
 namespace Tools::historian
 {
 
-// The historian gets exactly these three tools: it can neither edit files nor modify the repository, and compacting its
-// own conversation changes nothing on disk either.
+// The historian gets exactly these four tools: it can neither edit files nor modify the repository, and neither
+// compacting its own conversation nor searching the recorded session transcripts changes anything on disk.
 constexpr ToolDefinition Tools[] =
 {
     git,
     glob,
     compact,
+    transcripts,
 };
 
 // The role, as pure data: the only thing this header adds to the generic subagent tool.
@@ -33,7 +35,10 @@ inline constexpr subagent::SubagentSpec Spec
                             "It answers with a digested report rather than with raw command output.",
     .promptFragment       = "Reach for `historian` whenever the state of the repository or the history of HEAD matters, "
                             "such as what is uncommitted, what the recent commits did, or which files a change touched, "
-                            "instead of guessing from the files you read yourself.",
+                            "instead of guessing from the files you read yourself. Reach for it too when you need what "
+                            "was said or decided earlier in this session or in an earlier one, such as after a "
+                            "compaction or when a subagent's report is gone, because the historian can search the "
+                            "recorded session transcripts.",
     .systemPromptFileName = "HistorianSystemPrompt.txt",
     .tools                = Tools,
 };

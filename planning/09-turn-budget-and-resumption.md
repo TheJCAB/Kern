@@ -61,7 +61,7 @@ already does and it is the thing being questioned.
 
 None of this needs new instrumentation. The recorder already emits the material the predicate
 consumes: per-turn `toolCalls[]` and `toolResults[]` with `tool`, `error`, `result`, `resultLength`
-and `resultTruncated`, plus `usage`, `responseMs` and `finishReason`, written by the `TurnRecord`
+plus `usage`, `responseMs` and `finishReason`, written by the `TurnRecord`
 guard described in [06 Session recording](06-session-recording.md) and declared in
 `class SessionRecorder` (`src/SessionRecorder.h:48`). The predicate is therefore a function over
 lines already written to the turn log, which is what makes it testable without a live endpoint and
@@ -141,12 +141,10 @@ The history is rebuilt from the inputs group of the original manifest — the sy
 tool definitions — plus the turn log, which is why [06 Session recording](06-session-recording.md)
 stores those two texts verbatim rather than as digests.
 
-That reconstruction is lossy on one axis and exact on the other, and the difference must be stated.
-Tool results are stored truncated, with `resultTruncated` set, so a resumed run sees an excerpt where
-the original saw the whole result; a resumed run is therefore approximate for its history of tool
-output and exact for the system prompt and the tool definitions it starts from. The harness must be
-able to tell a resumed record from a fresh one, precisely because one of the two may have failed for
-a reason the other could not have.
+That reconstruction is exact on both axes. Tool results are stored in full with their `resultLength`,
+so a resumed run sees exactly the tool output the original saw, just as it is exact for the system
+prompt and the tool definitions it starts from. The harness must be able to tell a resumed record from
+a fresh one, precisely because one of the two may have failed for a reason the other could not have.
 
 ## What this must not become
 
@@ -200,10 +198,9 @@ Resumption duplicates a run's cost rather than removing it. The tokens already s
 resuming is a way to keep the work that was already done, not a way to avoid work; a resumed run pays
 for its own turns on top of the ones that produced the history it seeds.
 
-The lossy tool results mean a resumed run may fail for reasons the original would not have, because
-it is reasoning from an excerpt where the original saw the whole result. The leaning is to record the
-resume count in `provenance` so a report can separate those failures from genuine ones rather than
-absorbing them into a pass rate.
+The turn log stores every tool result in full, so a resumed run reasons from exactly what the original
+saw. The leaning is still to record the resume count in `provenance` so a report can separate the
+failures a resume introduces from genuine ones rather than absorbing them into a pass rate.
 
 It is genuinely open whether the parent or the child should own the resume decision. A parent knows
 what it still needs and can weigh a resume against doing the work itself; a child knows what it was

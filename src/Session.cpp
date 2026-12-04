@@ -353,6 +353,7 @@ struct Session::Pimpl
         }
         turnRecord.SetFinishReason(to_string(exchange.response.reason));
         turnRecord.SetAssistantText(exchange.response.content);
+        turnRecord.SetReasoning(exchange.response.reasoning);
     }
 
     // The only stage that turns an exhausted request-failure policy into the failure that ends the prompt; the
@@ -639,7 +640,9 @@ struct Session::Pimpl
         // A prompt that reports no usage must not inherit the previous prompt's numbers.
         m_lastUsage = json::object();
 
-        m_recorder.BeginSession(m_maxTurns, prompt, BuildPromptFilesJson(promptFiles));
+        json const promptFilesJson = BuildPromptFilesJson(promptFiles);
+        m_recorder.BeginSession(m_maxTurns, prompt, promptFilesJson);
+        m_recorder.RecordUserMessage(prompt, promptFilesJson);
 
         PromptResult result{};
         try

@@ -42,7 +42,7 @@ struct CommandLineOptions
     std::vector<std::filesystem::path> promptFiles{};      // Files supplied with the prompt; the first one becomes the main prompt if no prompt is given; the text is used verbatim, so it may be multi-line UTF-8
     bool                               record = true;      // write a session manifest and turn file for every run; --record off disables it
     bool                               keepAwake = true;   // ask the operating system not to suspend while a prompt interacts with the model; --keep-awake off disables it
-    std::filesystem::path              sessionDirectory{}; // where transcripts go; empty means the logs/ directory beside the executable
+    std::filesystem::path              sessionDirectory{}; // where session transcripts go; empty means the default sessions directory
     std::string                        sessionTag{};       // free-form label recorded in the manifest and used to select runs, e.g. tool-schema-v3
     std::optional<std::string>         resumeSessionId{};  // continue the recorded session with this id instead of starting from an empty conversation
 };

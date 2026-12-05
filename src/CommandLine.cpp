@@ -238,7 +238,7 @@ void PrintUsage(std::FILE* stream)
 {
     std::print(stream, "Usage: kern [--service NAME | --endpoint URL] [--model NAME] [--port N] [--max-turns N] [--log-level LEVEL] [--record MODE] [--keep-awake MODE] [--session-dir PATH] [--session-tag TEXT] [--resume SESSION-ID] [--prompt-file PATH] [--list-services] [--show-sessions] [--] [PROMPT]\n");
     std::print(stream, "  --list-services    list known services and exit\n");
-    std::print(stream, "  --show-sessions    print a table of recorded sessions with their tags, model and completion flag\n");
+    std::print(stream, "  --show-sessions    print a table of recorded main sessions, oldest first so the newest stay on screen, with their tag, model, completion flag and the session a resumed one continued\n");
     std::print(stream, "  --resume ID        continue a recorded session from its transcript, then type the prompt that carries on; --show-sessions lists the ids\n");
     std::print(stream, "  --log-level LEVEL  diagnostics on stderr: off, error, warning (default), info, debug, trace\n");
     std::print(stream, "  --service NAME     use a service from the built-ins or the services file ({})\n", GetServicesConfigPath().string());
@@ -248,7 +248,7 @@ void PrintUsage(std::FILE* stream)
     std::print(stream, "  --max-turns N      give up after N agent turns (default {})\n", DefaultMaxTurns);
     std::print(stream, "  --record MODE      session recording: on (default) or off\n");
     std::print(stream, "  --keep-awake MODE  prevent system suspend while a prompt is interacting with the model: on (default) or off\n");
-    std::print(stream, "  --session-dir PATH write transcripts to PATH instead of the default log directory\n");
+    std::print(stream, "  --session-dir PATH write session transcripts to PATH instead of the default sessions directory\n");
     std::print(stream, "  --session-tag TEXT label recorded runs with TEXT, e.g. tool-schema-v3\n");
     std::print(stream, "  --                 treat all remaining arguments as part of PROMPT\n");
     std::print(stream, "  --prompt-file PATH read or attach a prompt file; may be repeated, and its UTF-8 text may span several lines\n");

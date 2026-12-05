@@ -89,7 +89,8 @@ struct SessionSettings
     std::int64_t contextWindowTokens = 0;
     // Whether each session writes a transcript; --record off disables it.
     bool record = true;
-    // Where transcripts go; empty means GetDefaultLogDirectory(), the per-user state directory when installed.
+    // Where the session transcripts go; empty means GetDefaultSessionsDirectory(). The log directory, which holds the
+    // raw request and response dumps, is not configurable and cannot be moved by this setting.
     std::filesystem::path sessionDirectory{};
     // Free-form label handed to every session identity.
     std::string sessionTag{};
@@ -386,12 +387,12 @@ std::string PromptExcerpt(std::string_view prompt)
     return excerpt;
 }
 
-// Prints one line per recorded session, newest id first, then a count. Reads only
-// the manifests written by SessionRecorder; a manifest that will not parse is
-// reported as unreadable rather than skipped silently.
+// Prints one line per recorded main session, oldest first, newest last, then a count. Reads only
+// the manifests written by SessionRecorder, and leaves out the sessions a tool started,
+// because those belong to the run that started them rather than to the resume list.
 int ShowSessions(CommandLineOptions const& options)
 {
-    std::filesystem::path const directory = options.sessionDirectory.empty() ? GetDefaultLogDirectory() : options.sessionDirectory;
+    std::filesystem::path const directory = options.sessionDirectory.empty() ? GetDefaultSessionsDirectory() : options.sessionDirectory;
 
     if (!std::filesystem::exists(directory) || !std::filesystem::is_directory(directory))
     {
@@ -401,13 +402,15 @@ int ShowSessions(CommandLineOptions const& options)
 
     struct RecordedSession
     {
-        std::string id;
-        std::string role;
-        std::string tag;
-        std::string model;
-        std::string status;
-        std::size_t turns = 0;
-        std::string prompt;
+        std::string                    id;
+        std::string                    role;
+        std::string                    tag;
+        std::string                    model;
+        std::string                    status;
+        std::string                    resumedFrom;
+        std::size_t                    turns = 0;
+        std::string                    prompt;
+        std::filesystem::file_time_type writtenAt{};
     };
 
     std::vector<RecordedSession> sessions;
@@ -431,6 +434,7 @@ int ShowSessions(CommandLineOptions const& options)
 
             // The defaults describe a manifest that could not be read; the parse below overwrites them.
             RecordedSession session{ .id = fileName.substr(0, fileName.size() - suffix.size()), .role = "-", .tag = "-", .model = "-", .status = "unreadable", .prompt = "-" };
+            bool subagent = false;
             try
             {
                 json const manifest   = json::parse(RawReadTextFile(entry.path()));
@@ -438,8 +442,12 @@ int ShowSessions(CommandLineOptions const& options)
                 session.id            = identity.value("id", session.id);
                 session.role          = identity.value("role", std::string{ "-" });
                 session.tag           = identity.value("tag", std::string{ "-" });
+                // Only a session a tool started names the session that started it, so this tells the two apart even
+                // though a manifest that failed to parse leaves the flag alone and is still reported.
+                subagent              = !identity.value("parentId", std::string{}).empty();
                 json const provenance = manifest.value("provenance", json::object());
                 session.model         = provenance.value("model", std::string{ "-" });
+                session.resumedFrom   = provenance.value("resumedFrom", std::string{});
                 session.status        = manifest.value("complete", false) ? "complete" : "incomplete";
                 json const inputs     = manifest.value("inputs", json::object());
                 std::string const recordedPrompt = inputs.value("userPrompt", std::string{});
@@ -449,6 +457,14 @@ int ShowSessions(CommandLineOptions const& options)
             {
                 Log(LogLevel::warning, "Failed to parse session manifest {}: {}", entry.path().filename().string(), e.what());
             }
+            if (subagent)
+            {
+                continue;
+            }
+            // A finished run writes its manifest last, so this is when the session was last worked on. Nothing
+            // dated is recorded inside the manifest or the turns, so the file itself is the only evidence of when.
+            std::error_code timeError;
+            session.writtenAt = std::filesystem::last_write_time(entry.path(), timeError);
             // Counted from the turn file rather than the manifest, because the manifest is written once and the
             // turn file grows with the run: a session interrupted mid-turn still reports the turns it completed.
             session.turns = CountRecordedTurns(directory / std::format("{}_turns.jsonl", session.id));
@@ -466,12 +482,23 @@ int ShowSessions(CommandLineOptions const& options)
         return 0;
     }
 
-    std::ranges::sort(sessions, {}, &RecordedSession::id);
+    // Oldest first, because a session list is read at the bottom: the most recent sessions are the most relevant, and
+    // printing them last keeps them on screen when there are more entries than the window holds. The id breaks a tie,
+    // so that two sessions written in the same clock tick still print in a stable order.
+    std::ranges::sort(sessions, [](RecordedSession const& left, RecordedSession const& right)
+    {
+        if (left.writtenAt != right.writtenAt)
+        {
+            return left.writtenAt < right.writtenAt;
+        }
+        return left.id < right.id;
+    });
 
-    std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:>5}  {}", "id", "role", "tag", "model", "status", "turns", "prompt");
+    std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:<12}  {:>5}  {}", "id", "role", "tag", "model", "status", "resumed-from", "turns", "prompt");
     for (RecordedSession const& session : sessions)
     {
-        std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:>5}  {}", session.id, session.role, session.tag, session.model, session.status, session.turns, session.prompt);
+        std::string const resumedFrom = session.resumedFrom.empty() ? std::string{ "-" } : session.resumedFrom;
+        std::println("{:<10}  {:<7}  {:<16}  {:<20}  {:<10}  {:<12}  {:>5}  {}", session.id, session.role, session.tag, session.model, session.status, resumedFrom, session.turns, session.prompt);
     }
     std::print("{} session(s) in {}\n", sessions.size(), directory.string());
     std::println("Continue one with --resume <id>, then type the prompt that carries on.");
@@ -589,7 +616,7 @@ int Run(CommandLineOptions const& options)
     std::string                      resumedFrom;
     if (options.resumeSessionId.has_value())
     {
-        std::filesystem::path const directory = settings.sessionDirectory.empty() ? GetDefaultLogDirectory() : settings.sessionDirectory;
+        std::filesystem::path const directory = settings.sessionDirectory.empty() ? GetDefaultSessionsDirectory() : settings.sessionDirectory;
 
         ReplayedSession replayed = LoadRecordedSession(directory, *options.resumeSessionId);
 

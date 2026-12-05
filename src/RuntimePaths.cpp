@@ -19,8 +19,12 @@ constexpr char ApplicationDirectoryName[] = "Kern";
 // Name of the data directory beside the executable, where a build tree keeps its runtime data.
 constexpr char DataDirectoryName[] = "data";
 
-// Name of the directory that receives log files and session transcripts.
+// Name of the directory that receives log files, the raw request and response dumps that exist only to diagnose a run.
 constexpr char LogsDirectoryName[] = "logs";
+
+// Name of the directory that receives session transcripts, kept apart from the raw log files so that what a session is
+// resumed from is never mixed with the request and response dumps used to diagnose a run.
+constexpr char SessionsDirectoryName[] = "sessions";
 
 // Name of the file inside the private directory that keeps a workspace's Kern data out of version control.
 constexpr char GitIgnoreFileName[] = ".gitignore";
@@ -99,6 +103,23 @@ std::filesystem::path GetFallbackLogDirectory()
     return GetExecutableDirectory() / LogsDirectoryName;
 }
 
+// The directory that receives session transcripts when the workspace cannot hold them, chosen exactly as
+// GetFallbackLogDirectory() chooses its own: beside the executable of a build tree, and the per-user state directory of
+// an installed program.
+std::filesystem::path GetFallbackSessionsDirectory()
+{
+    RuntimeLayout const& layout = GetRuntimeLayout();
+    if (!layout.installed)
+    {
+        return GetExecutableDirectory() / SessionsDirectoryName;
+    }
+    if (auto const userStateDirectory = GetUserStateDirectory(); !userStateDirectory.empty())
+    {
+        return userStateDirectory / SessionsDirectoryName;
+    }
+    return GetExecutableDirectory() / SessionsDirectoryName;
+}
+
 // Makes `<workspace>/.Kern/private/.gitignore` exist and contain `*`, and creates the directory that holds it, so that a repository that happens to contain the workspace never commits the private directory. That directory holds Kern's own data for the workspace, such as its log files and its session transcripts, and the `*` entry keeps all of it, present and future, out of the workspace repository, while the rest of `.Kern` remains committable. An existing file is left exactly as it is, because a user may have edited it, and a failure to create the directory or to write the file is only a warning: the data directories are still usable without it. A `.gitignore` inside the directory is sufficient even though the ignore file itself matches the pattern, because git applies the rules of an untracked `.gitignore` in an untracked directory, so nothing under the directory is ever committed.
 void EnsureWorkspaceGitIgnore(std::filesystem::path const& workspaceDataDirectory)
 {
@@ -138,6 +159,54 @@ std::filesystem::path WorkspaceLogDirectoryFor(std::filesystem::path const& work
     return workspaceDataDirectory / KernPrivateDirectoryName / LogsDirectoryName;
 }
 
+// Sessions directory of `workspaceDataDirectory`: the layout that GetWorkspaceSessionsDirectory() publishes.
+std::filesystem::path WorkspaceSessionsDirectoryFor(std::filesystem::path const& workspaceDataDirectory)
+{
+    return workspaceDataDirectory / KernPrivateDirectoryName / SessionsDirectoryName;
+}
+
+// Creates `<workspaceDataDirectory>/private/<name>` together with the private directory and the ignore file that keeps
+// it out of version control, and returns it. Empty when the workspace cannot hold it, which is what makes the caller
+// fall back; the warning names both the directory that could not be created and where its files go instead.
+std::filesystem::path EnsureWorkspaceArtifactDirectory(std::filesystem::path const& workspaceDataDirectory,
+                                                       std::string_view const        name,
+                                                       std::string_view const        description,
+                                                       std::filesystem::path const&  fallback)
+{
+    std::filesystem::path const candidate = workspaceDataDirectory / KernPrivateDirectoryName / name;
+
+    // The ignore file lives in `private` and ignores everything inside it, so `.Kern` and `private` are made first,
+    // then the ignore file, and only then the directory itself: a transcript must never land somewhere the ignore
+    // file does not cover.
+    std::error_code createError;
+    std::filesystem::create_directories(workspaceDataDirectory / KernPrivateDirectoryName, createError);
+
+    if (!createError)
+    {
+        EnsureWorkspaceGitIgnore(workspaceDataDirectory);
+    }
+
+    bool const created = std::filesystem::create_directories(candidate, createError);
+
+    std::error_code directoryError;
+    bool const isExistingDirectory = std::filesystem::is_directory(candidate, directoryError);
+
+    if (created || (isExistingDirectory && !directoryError))
+    {
+        return candidate;
+    }
+
+    // A read-only checkout or a current directory that has been removed leaves the workspace with nowhere to write,
+    // and that must never stop the program from recording: the caller falls back instead.
+    std::string reason = createError ? createError.message() : directoryError.message();
+    if (reason.empty())
+    {
+        reason = "the path is not a directory";
+    }
+    Log(LogLevel::warning, "cannot write the {} directory '{}': {}; falling back to '{}'", description, candidate.string(), reason, fallback.string());
+    return {};
+}
+
 }
 
 std::filesystem::path GetRuntimeDataDirectory()
@@ -172,35 +241,41 @@ std::filesystem::path GetDefaultLogDirectory()
     std::filesystem::path const workspaceDataDirectory = GetWorkspaceDataDirectory();
     if (!workspaceDataDirectory.empty())
     {
-        std::filesystem::path const candidate = WorkspaceLogDirectoryFor(workspaceDataDirectory);
+        std::filesystem::path const candidate = EnsureWorkspaceArtifactDirectory(workspaceDataDirectory, LogsDirectoryName, "log", GetFallbackLogDirectory());
 
-        // The ignore file lives in `private` and ignores everything inside it, so `.Kern` and `private` are made first, then the ignore file, and only then `logs`: a transcript must never land somewhere the ignore file does not cover.
-        std::error_code createError;
-        std::filesystem::create_directories(workspaceDataDirectory / KernPrivateDirectoryName, createError);
-
-        if (!createError)
-        {
-            EnsureWorkspaceGitIgnore(workspaceDataDirectory);
-        }
-
-        bool const created = std::filesystem::create_directories(candidate, createError);
-
-        std::error_code directoryError;
-        bool const isExistingDirectory = std::filesystem::is_directory(candidate, directoryError);
-
-        if (created || (isExistingDirectory && !directoryError))
+        if (!candidate.empty())
         {
             return candidate;
         }
-
-        // A read-only checkout or a current directory that has been removed leaves the workspace with nowhere to write, and that must never stop the program from logging: fall back to the location used before the workspace directory was preferred, and say why the logs went elsewhere.
-        std::string reason = createError ? createError.message() : directoryError.message();
-        if (reason.empty())
-        {
-            reason = "the path is not a directory";
-        }
-        Log(LogLevel::warning, "cannot write the log directory '{}': {}; falling back to '{}'", candidate.string(), reason, GetFallbackLogDirectory().string());
     }
 
     return GetFallbackLogDirectory();
+}
+
+std::filesystem::path GetWorkspaceSessionsDirectory()
+{
+    std::filesystem::path const workspaceDataDirectory = GetWorkspaceDataDirectory();
+    if (workspaceDataDirectory.empty())
+    {
+        return {};
+    }
+    return WorkspaceSessionsDirectoryFor(workspaceDataDirectory);
+}
+
+std::filesystem::path GetDefaultSessionsDirectory()
+{
+    // The transcripts a session is continued from belong inside the workspace that produced them, exactly as its log
+    // files do, so the workspace directory is preferred here too.
+    std::filesystem::path const workspaceDataDirectory = GetWorkspaceDataDirectory();
+    if (!workspaceDataDirectory.empty())
+    {
+        std::filesystem::path const candidate = EnsureWorkspaceArtifactDirectory(workspaceDataDirectory, SessionsDirectoryName, "session transcript", GetFallbackSessionsDirectory());
+
+        if (!candidate.empty())
+        {
+            return candidate;
+        }
+    }
+
+    return GetFallbackSessionsDirectory();
 }

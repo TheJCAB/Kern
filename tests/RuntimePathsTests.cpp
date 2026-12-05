@@ -58,6 +58,17 @@ int main()
         Expect(workspaceLogDirectory != dataDirectory, "the workspace log directory is not the runtime data directory");
     });
 
+    std::println("Test GetWorkspaceSessionsDirectory");
+
+    InTemporaryWorkspace([](std::filesystem::path const& workspace)
+    {
+        // Session transcripts get a directory of their own, so that the record a session is continued from is never mixed with the raw request and response dumps, which exist only to diagnose a run.
+        std::filesystem::path const workspaceSessionsDirectory = GetWorkspaceSessionsDirectory();
+        ExpectEqual(workspaceSessionsDirectory, workspace / ".Kern" / "private" / "sessions", "the workspace sessions directory is .Kern/private/sessions in the workspace");
+        Expect(workspaceSessionsDirectory.is_absolute(), "the workspace sessions directory is absolute");
+        Expect(workspaceSessionsDirectory != GetWorkspaceLogDirectory(), "the workspace sessions directory is not the workspace log directory");
+    });
+
     std::println("Test GetDefaultLogDirectory");
 
     InTemporaryWorkspace([](std::filesystem::path const& workspace)
@@ -66,6 +77,13 @@ int main()
         std::filesystem::path const logDirectory = GetDefaultLogDirectory();
         ExpectEqual(logDirectory, GetWorkspaceLogDirectory(), "the default log directory is the workspace log directory");
         ExpectEqual(logDirectory, workspace / ".Kern" / "private" / "logs", "the default log directory is .Kern/private/logs in the workspace");
+
+        // The transcripts are the other half of what a workspace records, and they are resolved and created the same way, one directory over.
+        std::filesystem::path const sessionsDirectory = GetDefaultSessionsDirectory();
+        ExpectEqual(sessionsDirectory, GetWorkspaceSessionsDirectory(), "the default sessions directory is the workspace sessions directory");
+        ExpectEqual(sessionsDirectory, workspace / ".Kern" / "private" / "sessions", "the default sessions directory is .Kern/private/sessions in the workspace");
+        Expect(std::filesystem::is_directory(sessionsDirectory), "the default sessions directory is created");
+        Expect(sessionsDirectory != logDirectory, "the default sessions directory is not the default log directory");
         Expect(std::filesystem::is_directory(logDirectory), "the default log directory is created");
     });
 
@@ -97,6 +115,7 @@ int main()
 
         std::filesystem::path const logDirectory = GetDefaultLogDirectory();
         ExpectEqual(logDirectory, GetExecutableDirectory() / "logs", "an unusable workspace directory falls back to the logs beside the executable");
+        ExpectEqual(GetDefaultSessionsDirectory(), GetExecutableDirectory() / "sessions", "an unusable workspace directory falls back to the sessions beside the executable");
         Expect(logDirectory.is_absolute(), "the fallback log directory is absolute");
 
         std::error_code existsError;

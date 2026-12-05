@@ -6,6 +6,36 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 project(kern LANGUAGES CXX C)
 
+# Neither of CMake's own install defaults is usable: /usr/local needs root to write, and "Program Files" needs
+# elevation on Windows, while a per-user install location needs neither. So a build directory configured from
+# scratch defaults to where the platform puts a per-user application: %LOCALAPPDATA%/Kern on Windows, which is also
+# where the program keeps its logs, and ~/.local on Unix, which is XDG-correct because the program then lands in
+# ~/.local/bin and its runtime data in ~/.local/share. Only CMake's own default is replaced, so a prefix given with
+# -DCMAKE_INSTALL_PREFIX=... or by a preset is never overridden. This must come after project(), because WIN32 is
+# only defined once the platform is known.
+if(WIN32)
+    if(DEFINED ENV{LOCALAPPDATA} AND NOT "$ENV{LOCALAPPDATA}" STREQUAL "")
+        file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}" KERN_DEFAULT_INSTALL_PREFIX)
+        set(KERN_DEFAULT_INSTALL_PREFIX "${KERN_DEFAULT_INSTALL_PREFIX}/Kern")
+    endif()
+elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+    set(KERN_DEFAULT_INSTALL_PREFIX "$ENV{HOME}/.local")
+endif()
+
+if(DEFINED KERN_DEFAULT_INSTALL_PREFIX)
+    # CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT is true only on the very first configure of a build directory, so a
+    # tree that already carries a cached prefix keeps that prefix for good. A cached prefix that is still exactly
+    # CMake's own Windows default was never chosen by anyone either, and installing to "Program Files" needs
+    # elevation, so that one value is replaced as well. /usr/local is left alone, because a distribution packager may
+    # set it on purpose.
+    if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR (WIN32 AND CMAKE_INSTALL_PREFIX MATCHES "^[A-Za-z]:/Program Files"))
+        if(NOT CMAKE_INSTALL_PREFIX STREQUAL KERN_DEFAULT_INSTALL_PREFIX)
+            message(STATUS "Kern: installing to the per-user prefix ${KERN_DEFAULT_INSTALL_PREFIX} instead of ${CMAKE_INSTALL_PREFIX}")
+        endif()
+        set(CMAKE_INSTALL_PREFIX "${KERN_DEFAULT_INSTALL_PREFIX}" CACHE PATH "Install location of the Kern program and its runtime data." FORCE)
+    endif()
+endif()
+
 enable_testing()
 
 include(GNUInstallDirs)
@@ -158,6 +188,32 @@ add_dependencies(kern copy_runtime_data)
 # `cmake --install . --prefix DIR` puts the program in DIR/bin and its data in DIR/share/kern/data, which is
 # exactly the layout the program resolves at startup; DIR is chosen at install time and never recorded here.
 install(TARGETS kern RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+if(WIN32)
+    # Windows has no per-user bin directory on PATH, but %LOCALAPPDATA%/Microsoft/WindowsApps is on it by default,
+    # because that is where app execution aliases live. A hard link to the installed program placed there makes
+    # `kern` runnable from any directory without the user editing PATH; it needs no elevation and, unlike a symbolic
+    # link, no developer mode. COPY_ON_ERROR falls back to a copy when the prefix is on another volume, which is the
+    # only case a hard link cannot cover. This runs at install time so that a --prefix given there is honoured, and
+    # it locates the program through BINDIR, which is relative in every supported configuration.
+    install(CODE "
+        file(TO_CMAKE_PATH \"\$ENV{LOCALAPPDATA}\" _kern_local_appdata)
+        set(_kern_program \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/kern${CMAKE_EXECUTABLE_SUFFIX}\")
+        set(_kern_alias_directory \"\${_kern_local_appdata}/Microsoft/WindowsApps\")
+        set(_kern_alias \"\${_kern_alias_directory}/kern${CMAKE_EXECUTABLE_SUFFIX}\")
+        if(NOT _kern_local_appdata OR NOT EXISTS \"\${_kern_alias_directory}\")
+            message(STATUS \"Skipping the command alias: \${_kern_alias_directory} does not exist\")
+        else()
+            file(REMOVE \"\${_kern_alias}\")
+            file(CREATE_LINK \"\${_kern_program}\" \"\${_kern_alias}\" RESULT _kern_alias_result COPY_ON_ERROR)
+            if(_kern_alias_result)
+                message(WARNING \"Could not install the command alias \${_kern_alias}: \${_kern_alias_result}\")
+            else()
+                message(STATUS \"Installing: \${_kern_alias}\")
+            endif()
+        endif()
+    ")
+endif()
 
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/data/ DESTINATION ${KERN_INSTALL_DATA_SUBDIRECTORY})
 

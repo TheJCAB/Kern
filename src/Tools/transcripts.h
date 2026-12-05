@@ -387,7 +387,7 @@ json SearchTranscriptsTool(json const& arguments, ToolsRuntimeContext const& con
     // path outside the workspace by design, which would make this tool useless for its one job.
     std::filesystem::path const searchDirectory = !directoryArg.empty()
                                                 ? std::filesystem::path{ directoryArg }
-                                                : (context.sessionDirectory.empty() ? GetDefaultLogDirectory()
+                                                : (context.sessionDirectory.empty() ? GetDefaultSessionsDirectory()
                                                                                    : context.sessionDirectory);
 
     // Every response has the same shape and key order, whatever the outcome: a caller that reads the

@@ -6,6 +6,7 @@
 #include "LogFile.h"
 #include "Logging.h"
 #include "ModelResponse.h"
+#include "RuntimePaths.h"
 #include "SessionId.h"
 #include "StringUtilities.h"
 #include "TokenLimitRecovery.h"
@@ -136,10 +137,12 @@ struct Session::Pimpl
         return inputs;
     }
 
-    // Picks the directory that receives the manifest: the configured one, or the logs directory.
+    // Picks the directory that receives the manifest and the turn file: the configured one, or the workspace sessions
+    // directory. It is deliberately not the log directory, because a transcript is the record a session is continued
+    // from rather than a diagnostic dump.
     static std::filesystem::path MakeRecorderDirectory(Config const& config)
     {
-        return config.sessionDirectory.empty() ? LogFile::Directory() : config.sessionDirectory;
+        return config.sessionDirectory.empty() ? GetDefaultSessionsDirectory() : config.sessionDirectory;
     }
 
     Pimpl(Config config)
@@ -152,7 +155,9 @@ struct Session::Pimpl
         , m_maxTurns          { config.maxTurns                         }
         , m_contextWindowTokens{ config.contextWindowTokens             }
         , m_id                { config.identity                          }
-        , m_log               { MakeRecorderDirectory(config), MakeLogPrefix(config.identity) }
+        // The raw request and response dumps exist only to diagnose a run, so they stay in the log directory and
+        // `--session-dir` cannot move them; only the manifest and the turn file follow that option.
+        , m_log               { LogFile::Directory(), MakeLogPrefix(config.identity) }
         , m_recorder          { config.identity,
                                 MakeRecorderProvenance(config),
                                 MakeRecorderInputs(config, m_toolDefinitions),

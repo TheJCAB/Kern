@@ -98,7 +98,7 @@ Build once, then install. The default location is per-user, so the install needs
 cmake --install build/Release
 ```
 
-On Windows that is `%LOCALAPPDATA%\Kern`: the program in `%LOCALAPPDATA%\Kern\bin\kern.exe`, the runtime data (the system prompts) in `%LOCALAPPDATA%\Kern\share\kern\data` and this file in `%LOCALAPPDATA%\Kern\share\doc\kern`. The install also leaves a hard link to the program in `%LOCALAPPDATA%\Microsoft\WindowsApps`, which is on `PATH` by default, so `kern` runs from any directory and nothing has to be added to `PATH` by hand.
+On Windows that is `%LOCALAPPDATA%\Kern`: the program in `%LOCALAPPDATA%\Kern\bin\kern.exe`, the runtime data (the system prompts) in `%LOCALAPPDATA%\Kern\share\kern\data` and this file in `%LOCALAPPDATA%\Kern\share\doc\kern`. Add `%LOCALAPPDATA%\Kern\bin` to `PATH` to run `kern` from any directory; the install prints that directory, so it can be copied from the install output, and it is the prefix chosen with `--prefix`. Nothing is written to `%LOCALAPPDATA%\Microsoft\WindowsApps`, which holds the app execution aliases the Windows package deployment stack creates, not programs an ordinary install puts there.
 
 Elsewhere that is `~/.local`: the program in `~/.local/bin/kern`, the runtime data in `~/.local/share/kern/data` and this file in `~/.local/share/doc/kern`. Add `~/.local/bin` to `PATH` to run `kern` from any directory.
 

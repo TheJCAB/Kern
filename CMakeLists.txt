@@ -190,28 +190,15 @@ add_dependencies(kern copy_runtime_data)
 install(TARGETS kern RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(WIN32)
-    # Windows has no per-user bin directory on PATH, but %LOCALAPPDATA%/Microsoft/WindowsApps is on it by default,
-    # because that is where app execution aliases live. A hard link to the installed program placed there makes
-    # `kern` runnable from any directory without the user editing PATH; it needs no elevation and, unlike a symbolic
-    # link, no developer mode. COPY_ON_ERROR falls back to a copy when the prefix is on another volume, which is the
-    # only case a hard link cannot cover. This runs at install time so that a --prefix given there is honoured, and
-    # it locates the program through BINDIR, which is relative in every supported configuration.
+    # Windows has no per-user bin directory on PATH, and %LOCALAPPDATA%/Microsoft/WindowsApps is not a directory an
+    # ordinary install may write: it holds the app execution aliases the Windows package deployment stack creates,
+    # and an alias resolves into a registered package rather than to a file beside it. A program placed there instead
+    # is either the executable itself under a second name or a stale copy of an older one, so this install writes
+    # nothing there and reports the one PATH change that makes the program runnable from any directory. It runs at
+    # install time so that a --prefix given to `cmake --install` is the one reported.
     install(CODE "
-        file(TO_CMAKE_PATH \"\$ENV{LOCALAPPDATA}\" _kern_local_appdata)
-        set(_kern_program \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/kern${CMAKE_EXECUTABLE_SUFFIX}\")
-        set(_kern_alias_directory \"\${_kern_local_appdata}/Microsoft/WindowsApps\")
-        set(_kern_alias \"\${_kern_alias_directory}/kern${CMAKE_EXECUTABLE_SUFFIX}\")
-        if(NOT _kern_local_appdata OR NOT EXISTS \"\${_kern_alias_directory}\")
-            message(STATUS \"Skipping the command alias: \${_kern_alias_directory} does not exist\")
-        else()
-            file(REMOVE \"\${_kern_alias}\")
-            file(CREATE_LINK \"\${_kern_program}\" \"\${_kern_alias}\" RESULT _kern_alias_result COPY_ON_ERROR)
-            if(_kern_alias_result)
-                message(WARNING \"Could not install the command alias \${_kern_alias}: \${_kern_alias_result}\")
-            else()
-                message(STATUS \"Installing: \${_kern_alias}\")
-            endif()
-        endif()
+        set(_kern_bin_directory \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+        message(STATUS \"Kern: add \${_kern_bin_directory} to PATH to run kern from any directory.\")
     ")
 endif()
 

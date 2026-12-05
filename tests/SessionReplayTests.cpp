@@ -604,6 +604,35 @@ int main()
         ExpectEqual(session.userMessagesReplayed, std::size_t{ 3 }, "all three user messages are replayed");
         Expect(WarnedAbout(session, "assembled from 3 recorded sessions"), "the length of the chain is reported");
     }
+    std::println("Test a chain of eight continued sessions loads completely");
+    {
+        auto const directory = CreateTempDirectory("kern_session_replay_chain8_");
+
+        // Eight links, each continuing the previous, so the chain is longer than a few links and no ceiling may cut it short.
+        std::string previousId;
+        for (std::size_t index = 0; index < 8; ++index)
+        {
+            std::string const id = "link" + std::to_string(index);
+            WriteManifest(directory, id, MakeManifest("prompt " + id, json::array(), "test-model", previousId));
+            WriteTurns(directory, id, "{\"kind\":\"user\",\"text\":\"words from " + id + "\"}\n");
+            previousId = id;
+        }
+
+        ReplayedSession const session = LoadRecordedSession(directory, "link7");
+
+        ExpectEqual(session.sessionChain.size(), std::size_t{ 8 }, "every link of the chain is followed");
+        ExpectEqual(session.sessionChain.front(), std::string("link7"), "the chain starts at the session asked for");
+        ExpectEqual(session.sessionChain.back(), std::string("link0"), "the chain reaches the oldest session");
+        ExpectEqual(session.history.size(), std::size_t{ 8 }, "all eight sessions contribute their message");
+        ExpectEqual(session.userMessagesReplayed, std::size_t{ 8 }, "all eight user messages are replayed");
+        for (std::size_t index = 0; index < session.history.size(); ++index)
+        {
+            ExpectEqual(session.history.at(index).content, "words from link" + std::to_string(index),
+                        "the messages come oldest first");
+        }
+        Expect(WarnedAbout(session, "assembled from 8 recorded sessions"), "the length of the chain is reported");
+        Expect(!WarnedAbout(session, "links, so only the newest"), "no link ceiling cuts the chain");
+    }
 
     std::println("Test a broken link keeps the history it could read");
     {

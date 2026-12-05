@@ -342,7 +342,9 @@ int main()
         };
 
         ToolsRuntimeContext const toolContext{ .sessionDirectory = toolDirectory };
-        json const result = transcripts.callTool(json{ { "pattern", "wombat" } }, toolContext, std::string_view{});
+        // The session records itself, so the recorder's own id is the caller id the tool is dispatched with.
+        std::string const callerId = MakeIdentity().id;
+        json const        result   = transcripts.callTool(json{ { "pattern", "wombat" } }, toolContext, callerId);
         Expect(result.at("ok").get<bool>(), "a search of a recorded session succeeds");
         Expect(result.at("errorCode").is_null(), "a successful search reports no error code");
         Expect(result.at("returned").get<std::size_t>() >= 1, "the recorded prompt is found");
@@ -353,14 +355,14 @@ int main()
         }
         Expect(hasMatch(result.at("matches"), std::string("text"), std::string("user")), "the user prompt line is searchable");
 
-        json const turnsOnly = transcripts.callTool(json{ { "pattern", "wombat" }, { "kind", "turn" } }, toolContext, std::string_view{});
+        json const turnsOnly = transcripts.callTool(json{ { "pattern", "wombat" }, { "kind", "turn" } }, toolContext, callerId);
         ExpectEqual(turnsOnly.at("returned").get<std::size_t>(), std::size_t{ 0 }, "the kind filter excludes the user line");
 
         std::string const reasoningPattern = "A distinctive reasoning about the digging habits of marsupials.";
-        json const        reasoningResult  = transcripts.callTool(json{ { "pattern", reasoningPattern } }, toolContext, std::string_view{});
+        json const        reasoningResult  = transcripts.callTool(json{ { "pattern", reasoningPattern } }, toolContext, callerId);
         Expect(hasMatch(reasoningResult.at("matches"), std::string("reasoning"), std::string("turn")), "the reasoning is searchable");
 
-        json const toolResultSearch = transcripts.callTool(json{ { "pattern", "END-OF-LONG-RESULT" } }, toolContext, std::string_view{});
+        json const toolResultSearch = transcripts.callTool(json{ { "pattern", "END-OF-LONG-RESULT" } }, toolContext, callerId);
         bool       foundToolResult  = false;
         for (json const& match : toolResultSearch.at("matches"))
         {
@@ -372,16 +374,16 @@ int main()
         }
         Expect(foundToolResult, "the long tool result is stored in full and is searchable");
 
-        json const badPattern = transcripts.callTool(json{ { "pattern", "(" } }, toolContext, std::string_view{});
+        json const badPattern = transcripts.callTool(json{ { "pattern", "(" } }, toolContext, callerId);
         Expect(!badPattern.at("ok").get<bool>(), "an invalid regular expression fails the search");
         ExpectEqual(badPattern.at("errorCode").get<std::string>(), std::string("invalid_pattern"), "an invalid pattern is reported");
 
-        json const emptyPattern = transcripts.callTool(json{ { "pattern", "" } }, toolContext, std::string_view{});
+        json const emptyPattern = transcripts.callTool(json{ { "pattern", "" } }, toolContext, callerId);
         Expect(!emptyPattern.at("ok").get<bool>(), "an empty pattern fails the search");
         ExpectEqual(emptyPattern.at("errorCode").get<std::string>(), std::string("invalid_argument"), "an empty pattern is reported");
 
         json const missingDirectory = transcripts.callTool(json{ { "pattern", "wombat" }, { "directory", (toolDirectory / "missing").string() } },
-                                                           toolContext, std::string_view{});
+                                                           toolContext, callerId);
         Expect(!missingDirectory.at("ok").get<bool>(), "a missing directory fails the search");
         ExpectEqual(missingDirectory.at("errorCode").get<std::string>(), std::string("directory_not_found"), "a missing directory is reported");
     }

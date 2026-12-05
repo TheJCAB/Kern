@@ -235,3 +235,11 @@ add_executable(session_replay_tests
 target_link_libraries(session_replay_tests PRIVATE TestUtilities kern_core)
 
 add_test(NAME session_replay_tests COMMAND session_replay_tests)
+
+add_executable(transcripts_tests
+    TranscriptsTests.cpp
+)
+
+target_link_libraries(transcripts_tests PRIVATE TestUtilities kern_core)
+
+add_test(NAME transcripts_tests COMMAND transcripts_tests)

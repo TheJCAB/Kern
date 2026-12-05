@@ -575,10 +575,6 @@ bool RecordedSessionIsAbsent(std::filesystem::path const& directory, std::string
     return !hasManifest && !hasTurns;
 }
 
-// The longest chain of resumed sessions that is followed, so that a hand-edited or looped set of manifests cannot make
-// loading a session unbounded.
-constexpr std::size_t MaxChainLength = 64;
-
 }  // namespace
 
 ReplayedSession LoadRecordedSession(std::filesystem::path const& directory, std::string_view const sessionId)
@@ -603,17 +599,14 @@ ReplayedSession LoadRecordedSession(std::filesystem::path const& directory, std:
             break;
         }
 
+        // The cycle guard: an id that repeats ends the walk. This is a correctness guard against corrupt data, not a chain
+        // limit: without it a hand-edited manifest would loop forever. No cap is needed beyond it, because the walk still
+        // terminates for any well-formed record: each link is a distinct session id drawn from a finite set, and a repeat
+        // stops the walk.
         if (std::ranges::find(chain, parentId) != chain.end())
         {
             notices.push_back(std::format("the chain of resumed sessions loops back to {}, so the walk stopped where it repeats",
                                           parentId));
-            break;
-        }
-
-        if (chain.size() >= MaxChainLength)
-        {
-            notices.push_back(std::format("the chain of resumed sessions is longer than {} links, so only the newest {} were read",
-                                          MaxChainLength, MaxChainLength));
             break;
         }
 

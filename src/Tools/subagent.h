@@ -346,6 +346,12 @@ inline json RunSubagent(ToolsRuntimeContext const& context, std::string_view par
             status = result.stoppedAtTurnLimit ? "stopped_at_turn_limit" : "complete";
         }
 
+        // Report what this subagent and its own subagents spent, so the caller's tree figure includes both.
+        if (context.recordSubagentUsage)
+        {
+            context.recordSubagentUsage(result.accumulatedUsage);
+        }
+
         return json{
             { "ok"                , result.ok                 },
             { "sessionId"         , result.sessionId          },
@@ -358,6 +364,8 @@ inline json RunSubagent(ToolsRuntimeContext const& context, std::string_view par
             { "context_size"      , result.conversationTokens.has_value() ? json{ DescribeContextSize(*result.conversationTokens, result.contextWindowTokens) } : json{ nullptr } },
             { "turns_used"        , result.turnsUsed          },
             { "turns_allowed"     , result.turnsAllowed       },
+            { "accumulated_tokens", result.accumulatedUsage.ToJson() },
+            { "accumulated_usage" , result.accumulatedUsage.Describe() },
             { "summary"           , result.content            },
         };
     }

@@ -186,6 +186,8 @@ struct Session::Pimpl
         // Each session binds the eraser to itself: a tool only ever receives a copy of the context, and the history it
         // may compact is the one of the session that runs it.
         m_toolContext.compactConversation = [this](std::span<std::string const> callIds) { return CompactCalls(callIds); };
+        // A subagent's spend lands on the session that ran it, kept apart from what the session spent itself.
+        m_toolContext.recordSubagentUsage = [this](AccumulatedUsage const& usage) { m_descendantsUsage.Merge(usage); };
     }
 
     // The terminal result of a prompt; the single epilogue turns it into a PromptResult and nothing else does.
@@ -376,6 +378,9 @@ struct Session::Pimpl
         {
             turnRecord.SetUsage(exchange.usage);
             m_lastUsage = exchange.usage;
+            // The session's running total grows by exactly this turn, recorded here because this is the one site that
+            // sees a turn's usage once, however the turn later ends.
+            m_accumulatedUsage.Add(ParseTokenUsage(exchange.usage));
             // The running estimate: this is the conversation the next request will carry.
             m_conversationTokens = EstimateConversationTokens(ParseTokenUsage(exchange.usage));
         }
@@ -701,6 +706,10 @@ struct Session::Pimpl
         // The caller gets the size and the window together instead of having to know where the figures live.
         result.conversationTokens = EstimateConversationTokens(result.usage);
         result.contextWindowTokens = m_contextWindowTokens;
+        // The session's running total, not this prompt's: the caller reads one figure for the whole session.
+        result.accumulatedUsage = m_accumulatedUsage;
+        // What this session's subagents spent, so the caller can report the tree separately from the session.
+        result.descendantsUsage = m_descendantsUsage;
 
         m_recorder.EndSession(static_cast<json>(result));
         return result;
@@ -736,6 +745,11 @@ struct Session::Pimpl
     // The usage object the service reported for the most recent turn, kept so that a prompt's result can describe it;
     // empty when the service reported none, and reset at the start of every prompt.
     json                             m_lastUsage = json::object();
+    // Everything the session has spent, summed over every turn of every prompt and never reset, because the figure
+    // describes the whole session rather than the prompt that happens to be running.
+    AccumulatedUsage                 m_accumulatedUsage{};
+    // What this session's subagents spent, folded in as their results came back, never mixed with the session's own.
+    AccumulatedUsage                 m_descendantsUsage{};
 
     std::vector<ConversationMessage> m_conversationHistory;
     SessionIdentity                  m_id;
@@ -746,6 +760,18 @@ struct Session::Pimpl
 
 json Session::Pimpl::CompactCalls(std::span<std::string const> callIds)
 {
+    // Measured before anything is removed, so the ratio comes from the conversation the figures describe.
+    std::size_t conversationChars = 0;
+    for (ConversationMessage const& message : m_conversationHistory)
+    {
+        conversationChars += message.content.size();
+        for (json const& toolCall : message.toolCalls)
+        {
+            conversationChars += toolCall.dump().size();
+        }
+    }
+    std::optional<double> const charsPerToken = CharsPerToken(m_conversationTokens, conversationChars);
+
     std::set<std::string> const requested{ callIds.begin(), callIds.end() };
 
     // Which ids some assistant message asks for, and which of them a tool message already answers.
@@ -844,6 +870,8 @@ json Session::Pimpl::CompactCalls(std::span<std::string const> callIds)
                  { "removedCalls", removedCalls },
                  { "removedResults", removedResults },
                  { "removedChars", removedChars },
+                 { "removedEstimatedTokens", EstimateTokensFromChars(removedChars, charsPerToken) },
+                 { "estimatedCharsPerToken", charsPerToken.value_or(DefaultCharsPerToken) },
                  { "remainingMessages", m_conversationHistory.size() },
                  { "inFlight", inFlight },
                  { "unknown", unknown } };
@@ -897,6 +925,8 @@ json Session::Pimpl::CompactCalls(std::span<std::string const> callIds)
              { "removedCalls", removedCalls },
              { "removedResults", removedResults },
              { "removedChars", removedChars },
+             { "removedEstimatedTokens", EstimateTokensFromChars(removedChars, charsPerToken) },
+             { "estimatedCharsPerToken", charsPerToken.value_or(DefaultCharsPerToken) },
              { "releasedSessions", releasedSessions },
              { "remainingMessages", m_conversationHistory.size() },
              { "inFlight", inFlight },
@@ -933,3 +963,5 @@ Session::PromptResult Session::Prompt(std::string_view prompt, std::span<PromptF
 void Session::GrantTurns(unsigned extraTurns) { m_pimpl->GrantTurns(extraTurns); }
 
 std::string const& Session::Id() const { return m_pimpl->m_id.id; }
+
+AccumulatedUsage const& Session::GetAccumulatedUsage() const noexcept { return m_pimpl->m_accumulatedUsage; }

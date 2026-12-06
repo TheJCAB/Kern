@@ -104,6 +104,9 @@ public:
     SubagentTurnOutcome Run(std::string_view prompt) override
     {
         Session::PromptResult const result = m_session.Prompt(prompt, {}, SendStreamedRequest, PrintSessionOutput);
+        // The child's own spend plus what its own subagents spent, so the figure travelling up is already transitive.
+        AccumulatedUsage resultTotalUsage = result.accumulatedUsage;
+        resultTotalUsage.Merge(result.descendantsUsage);
         return SubagentTurnOutcome{
             .ok                 = result.ok,
             .errorCode          = result.errorCode,
@@ -112,6 +115,7 @@ public:
             .stoppedAtTurnLimit = result.stoppedAtTurnLimit,
             .conversationTokens = result.conversationTokens,
             .contextWindowTokens = result.contextWindowTokens,
+            .accumulatedUsage   = resultTotalUsage,
         };
     }
 
@@ -732,6 +736,17 @@ int RunOrchestrator(CommandLineOptions const& options)
                     // The figure rests on the fallback window, so the line says so rather than letting the percentage look measured.
                     line += "; the window is assumed, because the service declares none";
                 }
+            }
+            // The session's own running total, appended to the same line so that the two figures are read together: a
+            // session figure with no per-turn figure beside it would be hard to trust.
+            if (result.accumulatedUsage.HasAny())
+            {
+                line += std::format("; over this session: {}", result.accumulatedUsage.Describe());
+            }
+            // The whole tree's spend, kept apart from the session's own so the two can never be confused.
+            if (result.descendantsUsage.HasAny())
+            {
+                line += std::format("; with its subagents: {}", result.descendantsUsage.Describe());
             }
             std::println("{}", line);
         }

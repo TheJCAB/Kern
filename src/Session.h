@@ -62,6 +62,13 @@ public:
         // The size of the conversation as this prompt left it: the prompt tokens of the last request plus the answer
         // tokens that stayed in the history, so reasoning is already excluded. Empty when the service reported no usage.
         std::optional<std::int64_t> conversationTokens;
+        // Everything this prompt spent, summed over all of its turns: the session's running total, so that a figure in
+        // the same units is available for the whole session rather than only for its last turn. A turn that reported
+        // nothing leaves the sums short, so the counts make it a lower bound.
+        AccumulatedUsage accumulatedUsage{};
+        // What this session's subagents spent, recursively: their own turns plus their own subagents'. Kept apart from
+        // `accumulatedUsage` so that the two figures can be reported separately and never double-count.
+        AccumulatedUsage descendantsUsage{};
         // The window `conversationTokens` is measured against, and 0 when no window is known.
         std::int64_t contextWindowTokens = 0;
         bool        stoppedAtTurnLimit = false;
@@ -108,6 +115,10 @@ public:
     // what names its transcript manifest. The returned reference is owned by the session and dangles once the
     // session is destroyed, so a caller that outlives the session must copy it.
     [[nodiscard]] std::string const& Id() const;
+
+    // Everything this session has spent so far, summed over every turn of every prompt: what the per-turn figure
+    // cannot say, and a lower bound whenever a turn reported nothing.
+    [[nodiscard]] AccumulatedUsage const& GetAccumulatedUsage() const noexcept;
 
     // Adds `extraTurns` on top of the configured turn budget, which is how a REPL user resumes a
     // session that ran out of turns. A session configured with no turn limit (maxTurns == 0) is

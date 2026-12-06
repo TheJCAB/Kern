@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TokenUsage.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +51,8 @@ struct SubagentTurnOutcome
     // service reported no usage.
     std::optional<std::int64_t> conversationTokens;
     std::int64_t                contextWindowTokens = 0;
+    // Everything the subagent and its own subagents spent together, so a caller can add it to its own figure.
+    AccumulatedUsage accumulatedUsage{};
 };
 
 // One live subagent session: everything the registry needs from it, so that the registry, the tools and
@@ -92,6 +96,8 @@ struct SubagentRunResult
     // report how full that subagent's context is; empty when the service reported no usage.
     std::optional<std::int64_t> conversationTokens;
     std::int64_t                contextWindowTokens = 0;
+    // Everything the subagent and its own subagents spent together, so a caller can add it to its own figure.
+    AccumulatedUsage accumulatedUsage{};
 };
 
 // A call that could not run at all, reported to the model as a tool error.
@@ -232,7 +238,8 @@ public:
                                   .turnsAllowed       = entry->turnsAllowed,
                                   .stoppedAtTurnLimit = outcome.stoppedAtTurnLimit,
                                   .conversationTokens = outcome.conversationTokens,
-                                  .contextWindowTokens = outcome.contextWindowTokens };
+                                  .contextWindowTokens = outcome.contextWindowTokens,
+                                  .accumulatedUsage   = outcome.accumulatedUsage };
     }
 
     // Forgets one live session, destroying it and every byte of its history. Returns false when no such

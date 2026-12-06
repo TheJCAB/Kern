@@ -59,7 +59,9 @@ constexpr ToolDefinition compact
     .description        = "Remove tool calls that are finished with, together with the results that answered them, "
                           "from this conversation, to give back the context they occupy. Removal is permanent and "
                           "cannot be undone: whatever a removed result told you is gone from the history, so keep the "
-                          "fact in a note, or read it again first. Reports how much went away. Every tool result's "
+                          "fact in a note, or read it again first. Reports how much went away. The removed token figure "
+                          "is an estimate derived from the character count and the ratio this session measured, not a "
+                          "counted value. Every tool result's "
                           "content begins with a [tool_call_id: ...] header naming the call that produced it, and "
                           "those ids are the ones this tool takes, copied verbatim.",
     .requiredParameters = CompactToolParameters,

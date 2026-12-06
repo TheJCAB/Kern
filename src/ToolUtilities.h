@@ -80,6 +80,10 @@ using LiveSubagentSessionIdsFunction = std::vector<std::string>(std::string_view
 // flight, and is reported there instead of removed; an id no message asks for is reported as unknown.
 using CompactConversationFunction = json(std::span<std::string const> callIds);
 
+// Records what a subagent session spent, so that the session that ran it can report its own figure and its whole
+// tree's figure separately. Called once per successful subagent result the tool layer receives.
+using RecordSubagentUsageFunction = void(AccumulatedUsage const& usage);
+
 struct ToolsRuntimeContext
 {
     std::function<CreateNewSessionFunction>        createNewSession{};
@@ -90,6 +94,8 @@ struct ToolsRuntimeContext
     // Binds the session to itself, so that a tool can reach the history it is running in without the creator of the
     // context having to wire anything: main and every subagent session bind their own.
     std::function<CompactConversationFunction>     compactConversation{};
+    // Binds the session to itself, so that a subagent's spend lands on the session that ran it.
+    std::function<RecordSubagentUsageFunction>     recordSubagentUsage{};
     ValidatedFileSystem                            fs{};
 
     // The build the workspace owners declared, if any. Tools that are only available when a

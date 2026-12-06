@@ -156,7 +156,239 @@ try
         ExpectEqual(EstimateConversationTokens(ParseTokenUsage(json{ { "prompt_tokens", 100 }, { "completion_tokens", 20 } })).value_or(-1),
             std::int64_t{ 120 }, "a service reporting no breakdown counts the whole completion");
     }
+
+    std::println("Test two turns are summed into one figure that says how many turns it rests on");
+    {
+        TokenUsage const turnA{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        };
+        TokenUsage const turnB{
+            .promptTokens     = 200,
+            .completionTokens = 30,
+        };
+
+        AccumulatedUsage accumulated;
+        accumulated.Add(turnA);
+        accumulated.Add(turnB);
+
+        Expect(accumulated.HasAny(), "two reporting turns know something");
+        ExpectEqual(accumulated.promptTokens.value_or(-1), std::int64_t{ 300 }, "the prompt sums are added");
+        ExpectEqual(accumulated.completionTokens.value_or(-1), std::int64_t{ 50 }, "the completion sums are added");
+        ExpectEqual(accumulated.reasoningTokens.value_or(-1), std::int64_t{ 5 }, "the reasoning sums are added");
+        ExpectEqual(accumulated.totalTokens.value_or(-1), std::int64_t{ 120 }, "the totals sum what the turns reported");
+        ExpectEqual(accumulated.cachedTokens.value_or(-1), std::int64_t{ 40 }, "the cached sums are added");
+        ExpectEqual(accumulated.requestsWithUsage, std::uint64_t{ 2 }, "both turns reported usage");
+        ExpectEqual(accumulated.requestsMissingUsage, std::uint64_t{ 0 }, "no turn was silent");
+        ExpectEqual(accumulated.Describe(),
+            std::string("prompt 300 (40 cached) + completion 50 (5 reasoning) = 350 total over 2 of 2 requests"),
+            "the session line adds the sums and counts the turns");
+    }
+
+    std::println("Test a fresh accumulated usage knows nothing and describes nothing");
+    {
+        AccumulatedUsage const accumulated;
+        Expect(!accumulated.HasAny(), "nothing has been added yet");
+        Expect(!accumulated.promptTokens.has_value(), "the prompt sum is unknown");
+        Expect(!accumulated.completionTokens.has_value(), "the completion sum is unknown");
+        Expect(!accumulated.reasoningTokens.has_value(), "the reasoning sum is unknown");
+        Expect(!accumulated.totalTokens.has_value(), "the total sum is unknown");
+        Expect(!accumulated.cachedTokens.has_value(), "the cached sum is unknown");
+        ExpectEqual(accumulated.requestsWithUsage, std::uint64_t{ 0 }, "no turn reported usage");
+        ExpectEqual(accumulated.requestsMissingUsage, std::uint64_t{ 0 }, "no turn was counted yet");
+        ExpectEqual(accumulated.Describe(), std::string{}, "an empty accumulation describes nothing");
+    }
+
+    std::println("Test a turn that reported nothing is counted and changes no sum");
+    {
+        AccumulatedUsage accumulated;
+        accumulated.Add(TokenUsage{});
+
+        Expect(!accumulated.HasAny(), "a silent turn teaches nothing about the sums");
+        Expect(!accumulated.promptTokens.has_value(), "the prompt sum stays unknown");
+        Expect(!accumulated.completionTokens.has_value(), "the completion sum stays unknown");
+        ExpectEqual(accumulated.requestsWithUsage, std::uint64_t{ 0 }, "no turn reported usage");
+        ExpectEqual(accumulated.requestsMissingUsage, std::uint64_t{ 1 }, "the silent turn is counted");
+        ExpectEqual(accumulated.Describe(), std::string{}, "a session that reported nothing describes nothing");
+    }
+
+    std::println("Test a silent turn makes the session figure a lower bound");
+    {
+        AccumulatedUsage accumulated;
+        accumulated.Add(TokenUsage{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        });
+        accumulated.Add(TokenUsage{});
+
+        ExpectEqual(accumulated.Describe(),
+            std::string("prompt 100 (40 cached) + completion 20 (5 reasoning) = 120 total over 1 of 2 requests"),
+            "the silent turn is counted without being invented into the sums");
+    }
+
+    std::println("Test the session total needs both sums and reads as one request when it is the only one");
+    {
+        AccumulatedUsage accumulated;
+        accumulated.Add(TokenUsage{ .promptTokens = 100 });
+
+        Expect(!accumulated.completionTokens.has_value(), "a completion nobody reported stays unknown");
+        ExpectEqual(accumulated.Describe(), std::string("prompt 100 over 1 of 1 request"),
+            "a total is not invented from the prompt sum alone, and one request is singular");
+    }
+
+    std::println("Test the order the turns arrive in does not change the sums");
+    {
+        TokenUsage const turnA{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        };
+        TokenUsage const turnB{ .promptTokens = 200, .completionTokens = 30 };
+
+        AccumulatedUsage forwards;
+        forwards.Add(turnA);
+        forwards.Add(turnB);
+
+        AccumulatedUsage backwards;
+        backwards.Add(turnB);
+        backwards.Add(turnA);
+
+        ExpectEqual(backwards.promptTokens, forwards.promptTokens, "the prompt sum is the same either way");
+        ExpectEqual(backwards.completionTokens, forwards.completionTokens, "the completion sum is the same either way");
+        ExpectEqual(backwards.reasoningTokens, forwards.reasoningTokens, "the reasoning sum is the same either way");
+        ExpectEqual(backwards.totalTokens, forwards.totalTokens, "the total sum is the same either way");
+        ExpectEqual(backwards.cachedTokens, forwards.cachedTokens, "the cached sum is the same either way");
+        ExpectEqual(backwards.requestsWithUsage, forwards.requestsWithUsage, "the reporting count is the same either way");
+        ExpectEqual(backwards.requestsMissingUsage, forwards.requestsMissingUsage, "the silent count is the same either way");
+    }
+
+    std::println("Test a character count becomes a token estimate that rests on measurement where one exists");
+    {
+        ExpectEqual(CharsPerToken(std::int64_t{ 1000 }, 4000).value_or(-1.0), 4.0,
+            "a thousand tokens over four thousand characters is four characters per token");
+
+        Expect(!CharsPerToken(std::int64_t{ 0 }, 4000).has_value(), "no tokens is no ratio");
+        Expect(!CharsPerToken(std::nullopt, 4000).has_value(), "an unknown token count is no ratio");
+        Expect(!CharsPerToken(std::int64_t{ 10 }, 0).has_value(), "no characters is no ratio");
+
+        ExpectEqual(EstimateTokensFromChars(4000, std::nullopt), std::int64_t{ 1000 },
+            "without a measurement the fallback ratio of four gives a thousand tokens");
+        ExpectEqual(EstimateTokensFromChars(4000, 2.0), std::int64_t{ 2000 },
+            "a measured ratio overrides the fallback");
+        ExpectEqual(EstimateTokensFromChars(4000, 0.01), std::int64_t{ 8000 },
+            "a nonsense ratio is clamped up to a half rather than dividing the estimate into absurdity");
+        ExpectEqual(EstimateTokensFromChars(0, std::nullopt), std::int64_t{ 0 }, "no characters is no tokens");
+    }
+
+    std::println("Test merging two accumulations adds every sum and both counters");
+    {
+        AccumulatedUsage left;
+        left.Add(TokenUsage{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        });
+
+        AccumulatedUsage right;
+        right.Add(TokenUsage{ .promptTokens = 200, .completionTokens = 30 });
+        right.Add(TokenUsage{});
+
+        left.Merge(right);
+
+        ExpectEqual(left.promptTokens.value_or(-1), std::int64_t{ 300 }, "the prompt sums add");
+        ExpectEqual(left.completionTokens.value_or(-1), std::int64_t{ 50 }, "the completion sums add");
+        ExpectEqual(left.reasoningTokens.value_or(-1), std::int64_t{ 5 }, "the reasoning sum is the one the left half knew");
+        ExpectEqual(left.totalTokens.value_or(-1), std::int64_t{ 120 }, "the total sum is the one the left half knew");
+        ExpectEqual(left.cachedTokens.value_or(-1), std::int64_t{ 40 }, "the cached sum is the one the left half knew");
+        ExpectEqual(left.requestsWithUsage, std::uint64_t{ 2 }, "both reporting turns are counted");
+        ExpectEqual(left.requestsMissingUsage, std::uint64_t{ 1 }, "the silent turn travels with the merge");
+
+        ExpectEqual(left.Describe(),
+            std::string("prompt 300 (40 cached) + completion 50 (5 reasoning) = 350 total over 2 of 3 requests"),
+            "the merged figure describes both halves as one session");
+    }
+
+    std::println("Test merging an empty accumulation changes nothing");
+    {
+        AccumulatedUsage accumulated;
+        accumulated.Add(TokenUsage{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        });
+
+        AccumulatedUsage const before = accumulated;
+        accumulated.Merge(AccumulatedUsage{});
+
+        ExpectEqual(accumulated.promptTokens, before.promptTokens, "an empty accumulator adds no prompt sum");
+        ExpectEqual(accumulated.completionTokens, before.completionTokens, "an empty accumulator adds no completion sum");
+        ExpectEqual(accumulated.reasoningTokens, before.reasoningTokens, "an empty accumulator adds no reasoning sum");
+        ExpectEqual(accumulated.totalTokens, before.totalTokens, "an empty accumulator adds no total sum");
+        ExpectEqual(accumulated.cachedTokens, before.cachedTokens, "an empty accumulator adds no cached sum");
+        ExpectEqual(accumulated.requestsWithUsage, before.requestsWithUsage, "an empty accumulator counts no reporting turn");
+        ExpectEqual(accumulated.requestsMissingUsage, before.requestsMissingUsage, "an empty accumulator counts no silent turn");
+    }
+
+    std::println("Test merging into a fresh accumulator reproduces the accumulator it merged");
+    {
+        AccumulatedUsage right;
+        right.Add(TokenUsage{ .promptTokens = 200, .completionTokens = 30 });
+        right.Add(TokenUsage{});
+
+        AccumulatedUsage fresh;
+        fresh.Merge(right);
+
+        ExpectEqual(fresh.promptTokens, right.promptTokens, "the prompt sum is carried over");
+        ExpectEqual(fresh.completionTokens, right.completionTokens, "the completion sum is carried over");
+        ExpectEqual(fresh.reasoningTokens, right.reasoningTokens, "the reasoning sum is carried over");
+        ExpectEqual(fresh.totalTokens, right.totalTokens, "the total sum is carried over");
+        ExpectEqual(fresh.cachedTokens, right.cachedTokens, "the cached sum is carried over");
+        ExpectEqual(fresh.requestsWithUsage, right.requestsWithUsage, "the reporting count is carried over");
+        ExpectEqual(fresh.requestsMissingUsage, right.requestsMissingUsage, "the silent count is carried over");
+    }
+
+    std::println("Test the order two accumulations merge in does not change the sums");
+    {
+        AccumulatedUsage a;
+        a.Add(TokenUsage{
+            .promptTokens     = 100,
+            .completionTokens = 20,
+            .reasoningTokens  = 5,
+            .totalTokens      = 120,
+            .cachedTokens     = 40,
+        });
+
+        AccumulatedUsage b;
+        b.Add(TokenUsage{});
+
+        AccumulatedUsage forwards = a;
+        forwards.Merge(b);
+
+        AccumulatedUsage backwards = b;
+        backwards.Merge(a);
+
+        ExpectEqual(backwards.promptTokens, forwards.promptTokens, "the prompt sum is the same either way");
+        ExpectEqual(backwards.completionTokens, forwards.completionTokens, "the completion sum is the same either way");
+        ExpectEqual(backwards.reasoningTokens, forwards.reasoningTokens, "the reasoning sum is the same either way");
+        ExpectEqual(backwards.totalTokens, forwards.totalTokens, "the total sum is the same either way");
+        ExpectEqual(backwards.cachedTokens, forwards.cachedTokens, "the cached sum is the same either way");
+        ExpectEqual(backwards.requestsWithUsage, forwards.requestsWithUsage, "the reporting count is the same either way");
+        ExpectEqual(backwards.requestsMissingUsage, forwards.requestsMissingUsage, "the silent count is the same either way");
+    }
 }
+
 catch (std::exception const& error)
 {
     std::println("Test failed with an exception: {}", error.what());

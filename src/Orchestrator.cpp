@@ -228,6 +228,8 @@ ToolsRuntimeContext MakeToolsRuntimeContext(SessionSettings settings)
     // A file written into version control metadata is a command that runs the next time a human runs
     // git, so the guarded file system must refuse every write below it.
     fs.AddProtectedPath(std::filesystem::current_path() / VersionControlDirectoryName);
+    // The build tooling the owners keep here is read-only: an agent may run it, never rewrite it.
+    fs.AddProtectedPath(std::filesystem::current_path() / WorkspaceToolsDirectoryName);
 
     // The live subagent sessions of this main session. Both lambdas below share it through a std::shared_ptr, so
     // the factory stays a value capture and no session ever refers back to a local of this function.

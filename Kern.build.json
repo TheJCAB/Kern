@@ -1,10 +1,12 @@
 {
     "build": {
         "commands": [
-            { "command": "cmake", "arguments": [ "--preset", "MSVC-Kern-Test"   ], "timeoutSeconds": 600, "platforms": [ "Windows" ] },
-            { "command": "cmake", "arguments": [ "--preset", "Clang-Kern-Test"  ], "timeoutSeconds": 600, "platforms": [ "Linux" ] },
-            { "command": "cmake", "arguments": [ "--build", "./build/Kern-Test" ], "timeoutSeconds": 600 },
-            { "command": "ctest", "arguments": [ "--output-on-failure"          ], "timeoutSeconds": 600, "workingDirectory": "./build/Kern-Test" }
+            { "command": "cmd.exe", "arguments": [ "/c", ".Kern\\workspace\\build-vsdev.bat", "configure" ], "timeoutSeconds": 600, "platforms": [ "Windows" ], "workingDirectory": "." },
+            { "command": "cmd.exe", "arguments": [ "/c", ".Kern\\workspace\\build-vsdev.bat", "build" ], "timeoutSeconds": 600, "platforms": [ "Windows" ], "workingDirectory": "." },
+            { "command": "cmd.exe", "arguments": [ "/c", ".Kern\\workspace\\build-vsdev.bat", "test" ], "timeoutSeconds": 600, "platforms": [ "Windows" ], "workingDirectory": "." },
+            { "command": "cmake",   "arguments": [ "--preset", "Clang-Kern-Test" ], "timeoutSeconds": 600, "platforms": [ "Linux" ] },
+            { "command": "cmake",   "arguments": [ "--build", "./build/Kern-Test" ], "timeoutSeconds": 600, "platforms": [ "Linux" ] },
+            { "command": "ctest",   "arguments": [ "--output-on-failure" ], "timeoutSeconds": 600, "workingDirectory": "./build/Kern-Test", "platforms": [ "Linux" ] }
         ]
     }
 }

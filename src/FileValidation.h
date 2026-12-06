@@ -10,6 +10,9 @@
 // writable: a hook installed there is a command that runs the next time a human runs git, which is
 // exactly what a guardrail must refuse.
 constexpr char VersionControlDirectoryName[] = ".git";
+// The directory the workspace owners keep their own build tooling in. Protected so that an agent can run those tools
+// but never rewrite the thing it is being verified by.
+constexpr char WorkspaceToolsDirectoryName[] = ".Kern/workspace";
 
 // Windows and macOS resolve "kern.build.json" and "Kern.build.json" to the same directory entry, so
 // on those platforms every path comparison in the guarded file system ignores case. Elsewhere the two

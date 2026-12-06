@@ -123,6 +123,7 @@ int main()
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"commands":[{"arguments":[]}]}})", workspace); }), "a commands entry without a command must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"commands":[{"command":"cmake","shell":"bash -c"}]}})", workspace); }), "an unknown key inside a commands entry must be rejected");
     Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"commands":[{"command":"cmake"},{"command":"ninja","workingDirectory":".."}]}})", workspace); }), "a command whose working directory is outside the workspace must be rejected");
+    Expect(Throws([&] { (void)ParseBuildConfiguration(R"({"build":{"commands":[{"command":"cmake"}],"somethingElse":1}})", workspace); }), "a stray sibling key beside commands must still be rejected");
 
     std::println("Test Platform Selection");
     {

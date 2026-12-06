@@ -10,7 +10,7 @@ This workspace contains a minimal C++20 agent harness that can call a local llam
 - write_file(path, content)
 - build()
 
-It also includes three specialized subagent tools: researcher, implementer and historian. Each agent (the main orchestrator and the subagents) receives a subset of the tools as required by their mandate.
+It also includes four specialized subagent tools: researcher, implementer, historian and orchestrator. Each agent (the main orchestrator and the subagents) receives a subset of the tools as required by their mandate, and the orchestrator tool is the one that lets a task be divided into portions that each orchestrator subagent conducts.
 
 ## Build
 

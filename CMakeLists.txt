@@ -106,6 +106,7 @@ add_library(kern_core STATIC
     src/Logging.cpp             src/Logging.h
     src/LuaRuntime.cpp          src/LuaRuntime.h
     src/NetworkUtilities.cpp    src/NetworkUtilities.h
+    src/Orchestrator.cpp        src/Orchestrator.h
     src/PromptCommand.cpp       src/PromptCommand.h
     src/PromptFileStaging.cpp   src/PromptFileStaging.h
     src/RunProcess.cpp          src/RunProcess.h
@@ -141,6 +142,7 @@ add_library(kern_core STATIC
     src/Tools/implement.h
     src/Tools/lua.h
     src/Tools/note.h
+    src/Tools/orchestrator.h
     src/Tools/read_file_chunk.h
     src/Tools/research.h
     src/Tools/write_file.h

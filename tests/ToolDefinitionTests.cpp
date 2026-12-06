@@ -6,6 +6,7 @@
 #include "Tools/historian.h"
 #include "Tools/implement.h"
 #include "Tools/note.h"
+#include "Tools/orchestrator.h"
 #include "Tools/read_file_chunk.h"
 #include "Tools/research.h"
 
@@ -22,26 +23,34 @@
 namespace
 {
 
-// MainTools lives in src/main.cpp:60-68, in that file's unnamed namespace, so it is unreachable from a test TU:
-// its members are named individually here, in the same order and with the same membership.
-consteval auto MainToolNames() -> std::array<std::string_view, 6>
+// The root session's tool list lives in src/Tools/orchestrator.h, so this walks the real array instead of naming its
+// members: a tool added to or removed from the root session changes the count here instead of quietly escaping the test.
+consteval auto MainToolNames() -> std::array<std::string_view, std::size(Tools::orchestrator::RootTools)>
 {
-    return { Tools::research::Definition.name,
-             Tools::implement::Definition.name,
-             Tools::historian::Definition.name,
-             read_file_chunk.name,
-             note.name,
-             delete_file.name };
+    constexpr std::size_t Count = std::size(Tools::orchestrator::RootTools);
+
+    std::array<std::string_view, Count> names{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        names[index] = Tools::orchestrator::RootTools[index].name;
+    }
+
+    return names;
 }
 
-consteval auto MainToolDescriptions() -> std::array<std::string_view, 6>
+consteval auto MainToolDescriptions() -> std::array<std::string_view, std::size(Tools::orchestrator::RootTools)>
 {
-    return { Tools::research::Definition.description,
-             Tools::implement::Definition.description,
-             Tools::historian::Definition.description,
-             read_file_chunk.description,
-             note.description,
-             delete_file.description };
+    constexpr std::size_t Count = std::size(Tools::orchestrator::RootTools);
+
+    std::array<std::string_view, Count> descriptions{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        descriptions[index] = Tools::orchestrator::RootTools[index].description;
+    }
+
+    return descriptions;
 }
 
 // Every inspection below happens during constant evaluation (`consteval`), and each one names the real tool lists
@@ -112,14 +121,18 @@ constexpr bool RepeatsDescription(std::string_view const fragment, std::string_v
            (description.find(fragment) != std::string_view::npos || fragment.find(description) != std::string_view::npos);
 }
 
-consteval auto MainToolFragmentDuplication() -> std::array<bool, 6>
+consteval auto MainToolFragmentDuplication() -> std::array<bool, std::size(Tools::orchestrator::RootTools)>
 {
-    return { RepeatsDescription(Tools::research::Definition.promptFragment, Tools::research::Definition.description),
-             RepeatsDescription(Tools::implement::Definition.promptFragment, Tools::implement::Definition.description),
-             RepeatsDescription(Tools::historian::Definition.promptFragment, Tools::historian::Definition.description),
-             RepeatsDescription(read_file_chunk.promptFragment, read_file_chunk.description),
-             RepeatsDescription(note.promptFragment, note.description),
-             RepeatsDescription(delete_file.promptFragment, delete_file.description) };
+    constexpr std::size_t Count = std::size(Tools::orchestrator::RootTools);
+
+    std::array<bool, Count> repeats{};
+
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        repeats[index] = RepeatsDescription(Tools::orchestrator::RootTools[index].promptFragment, Tools::orchestrator::RootTools[index].description);
+    }
+
+    return repeats;
 }
 
 consteval auto ResearchToolFragmentDuplication() -> std::array<bool, std::size(Tools::research::Tools)>
@@ -211,6 +224,19 @@ consteval auto OffersLuaTool(std::span<ToolDefinition const> const tools) -> boo
     for (ToolDefinition const& tool : tools)
     {
         if (tool.name == "lua")
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+consteval auto OffersOrchestratorTool(std::span<ToolDefinition const> const tools) -> bool
+{
+    for (ToolDefinition const& tool : tools)
+    {
+        if (tool.name == "orchestrator")
         {
             return true;
         }
@@ -465,6 +491,14 @@ int main()
                       "the implement role must offer the lua tool");
         static_assert(!OffersLuaTool(std::span<ToolDefinition const>{ Tools::historian::Tools }),
                       "the historian role must not be offered the lua tool");
+    }
+
+    std::println("the orchestrator tool is the root session's own and no sub-orchestrator can divide again");
+    {
+        static_assert(OffersOrchestratorTool(std::span<ToolDefinition const>{ Tools::orchestrator::RootTools }),
+                      "the root session must offer the orchestrator tool");
+        static_assert(OffersOrchestratorTool(std::span<ToolDefinition const>{ Tools::orchestrator::Tools }) == false,
+                      "a sub-orchestrator must never be offered the orchestrator tool, or the division of a task has no bound");
     }
 
     std::println("no tool repeats its prompt fragment in its own description");

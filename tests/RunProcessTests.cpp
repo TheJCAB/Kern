@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace
@@ -38,6 +39,13 @@ int main(int argc, char** argv)
     {
         std::println("{}", argv[2]);
         return 42;
+    }
+
+    if (argc >= 2 && std::string_view(argv[1]) == "--child-sleep")
+    {
+        std::println("child sleeping");
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        return 0;
     }
 
     std::println("Test CapturesOutputAndExitCode");
@@ -111,6 +119,24 @@ int main(int argc, char** argv)
         Expect(!result.timedOut, "a missing working directory does not time out");
 #endif
     }
+
+#if defined(_WIN32)
+    std::println("Test TimeoutKillsDescendantHoldingThePipe");
+    {
+        // cmd.exe starts the test binary as a descendant that sleeps far longer than the timeout.
+        // The descendant inherits the pipe, so a timeout that only kills cmd.exe would leave this
+        // call blocked until the descendant finishes.
+        auto const started = std::chrono::steady_clock::now();
+        auto const result  = RunProcess("cmd.exe", { "/c", argv[0], "--child-sleep" },
+                                        std::filesystem::path{}, std::chrono::seconds(2));
+        auto const elapsed =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+
+        Expect(result.timedOut, "the command timed out");
+        ExpectEqual(result.exitCode, -1, "a timed out command reports no exit code");
+        Expect(elapsed < 15, "the timeout is not held hostage by the descendant process");
+    }
+#endif
 
     std::println("All tests passed!");
     return 0;

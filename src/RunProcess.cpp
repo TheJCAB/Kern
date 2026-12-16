@@ -196,6 +196,26 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
     startupInfo.hStdOutput = writeHandle;
     startupInfo.hStdError  = writeHandle;
 
+    // A command such as "cmd.exe /c Blah.exe" leaves descendants holding the inherited write end
+    // of the pipe, so terminating only the direct child would leave the pipe open and the reader
+    // blocked on ReadFile forever. A job object makes the whole tree terminable at once, and
+    // closing its last handle kills any straggler should this call ever be abandoned.
+    HANDLE jobHandle = ::CreateJobObjectW(nullptr, nullptr);
+    if (jobHandle != nullptr)
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (::SetInformationJobObject(jobHandle, JobObjectExtendedLimitInformation, &limits,
+                                      static_cast<DWORD>(sizeof(limits))) == 0)
+        {
+            ::CloseHandle(jobHandle);
+            jobHandle = nullptr;
+        }
+    }
+
+    DWORD const creationFlags =
+        CREATE_NO_WINDOW | (jobHandle != nullptr ? CREATE_SUSPENDED : static_cast<DWORD>(0));
+
     PROCESS_INFORMATION processInfo{};
 
     BOOL const created = ::CreateProcessW(nullptr,
@@ -203,7 +223,7 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
                                           nullptr,
                                           nullptr,
                                           TRUE,
-                                          CREATE_NO_WINDOW,
+                                          creationFlags,
                                           nullptr,
                                           workingDirectoryText.empty() ? nullptr : workingDirectoryBuffer.data(),
                                           &startupInfo,
@@ -217,8 +237,22 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
     if (created == 0)
     {
         ::CloseHandle(readHandle);
+        if (jobHandle != nullptr)
+            ::CloseHandle(jobHandle);
         throw std::system_error(createError, std::system_category(), "Failed to start the build command");
     }
+
+    // The process is still suspended, so it cannot have spawned anything yet: assigned now, every
+    // descendant it later creates belongs to the job as well. If assignment fails - a host that
+    // does not support nested jobs - the call still works, but a timeout can then only terminate
+    // the direct child.
+    if (jobHandle != nullptr && ::AssignProcessToJobObject(jobHandle, processInfo.hProcess) == 0)
+    {
+        ::CloseHandle(jobHandle);
+        jobHandle = nullptr;
+    }
+
+    ::ResumeThread(processInfo.hThread);
 
     CapturedOutput captured;
 
@@ -245,10 +279,16 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
 
     bool timedOut = false;
     if (::WaitForSingleObject(processInfo.hProcess, waitMilliseconds) == WAIT_TIMEOUT)
-    {
-        ::TerminateProcess(processInfo.hProcess, 1);
         timedOut = true;
-    }
+
+    // End the whole tree rather than the direct child alone. On a timeout that is what actually
+    // stops the command; when the direct child exited first it stops a descendant that outlived it
+    // and still holds the write end of the pipe open. Either way the reader drains what is already
+    // buffered and then reaches EOF instead of blocking for as long as any descendant lives.
+    if (jobHandle != nullptr)
+        ::TerminateJobObject(jobHandle, 1);
+    else if (timedOut)
+        ::TerminateProcess(processInfo.hProcess, 1);
 
     ::WaitForSingleObject(processInfo.hProcess, INFINITE);
     reader.join();
@@ -257,6 +297,8 @@ ProcessResult RunProcess(std::filesystem::path const& executable,
     bool const exitCodeAvailable = ::GetExitCodeProcess(processInfo.hProcess, &exitCodeValue) != 0;
 
     ::CloseHandle(readHandle);
+    if (jobHandle != nullptr)
+        ::CloseHandle(jobHandle);
     ::CloseHandle(processInfo.hThread);
     ::CloseHandle(processInfo.hProcess);
 
